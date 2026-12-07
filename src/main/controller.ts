@@ -152,7 +152,7 @@ export class AppController implements Api {
     const r = this.timer.running
     if (r && needsLongRunningPrompt(r, this.d.now(), this.settings.longRunningMinutes)) {
       this.awaitingEndTime = true
-      this.prompt({ type: 'ask-end-time', caseName: r.caseRef.name, start: r.start })
+      this.prompt({ type: 'ask-end-time', caseName: r.caseRef.name, start: r.start, lastConfirmedAt: r.lastConfirmedAt })
     }
     try {
       await this.rescan()
@@ -258,10 +258,10 @@ export class AppController implements Api {
     const r = this.timer.running
     if (!r) return []
     const caseName = this.displayOf(r.caseRef)
-    if (this.awaitingEndTime) return [{ type: 'ask-end-time', caseName, start: r.start }]
+    if (this.awaitingEndTime) return [{ type: 'ask-end-time', caseName, start: r.start, lastConfirmedAt: r.lastConfirmedAt }]
     const out: TimerPrompt[] = []
     if (this.longRunningPromptedFor !== null && this.longRunningPromptedFor === r.lastConfirmedAt) {
-      out.push({ type: 'long-running', caseName, start: r.start })
+      out.push({ type: 'long-running', caseName, start: r.start, lastConfirmedAt: r.lastConfirmedAt })
     }
     if (this.pendingIdle && this.idlePrompt) out.push(this.idlePrompt)
     return out
@@ -929,13 +929,13 @@ export class AppController implements Api {
       if (opts.afterWake) {
         this.awaitingEndTime = true
         this.clearIdle() // the end-time question supersedes any open idle prompt
-        this.prompt({ type: 'ask-end-time', caseName, start: r.start })
+        this.prompt({ type: 'ask-end-time', caseName, start: r.start, lastConfirmedAt: r.lastConfirmedAt })
         this.emitState()
         return true
       }
       if (this.longRunningPromptedFor === r.lastConfirmedAt) return false
       this.longRunningPromptedFor = r.lastConfirmedAt
-      this.prompt({ type: 'long-running', caseName, start: r.start })
+      this.prompt({ type: 'long-running', caseName, start: r.start, lastConfirmedAt: r.lastConfirmedAt })
       this.emitState()
       return true
     })
@@ -963,7 +963,7 @@ export class AppController implements Api {
       if (needsLongRunningPrompt(r, now, this.settings.longRunningMinutes)) {
         this.awaitingEndTime = true
         this.clearIdle()
-        p = { type: 'ask-end-time', caseName, start: r.start }
+        p = { type: 'ask-end-time', caseName, start: r.start, lastConfirmedAt: r.lastConfirmedAt }
       } else {
         if (!since || this.pendingIdle || now.getTime() - since.getTime() < this.settings.idleMinutes * 60_000) return null
         p = this.raiseIdle(r, since, now)

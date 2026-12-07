@@ -29,6 +29,7 @@ function useAnswer(onDone: () => void) {
 
 function EndTimePicker({
   start,
+  initialEnd,
   confirmLabel,
   busy,
   onConfirm,
@@ -36,13 +37,15 @@ function EndTimePicker({
   extra
 }: {
   start: string
+  /** Where the picker starts: the last time the user confirmed working, so one click never bills the gap. */
+  initialEnd: string
   confirmLabel: string
   busy: boolean
   onConfirm: (endAt: string) => void
   onInvalid: (msg: string) => void
   extra?: React.ReactNode
 }) {
-  const [end, setEnd] = useState<DateTimeParts>(() => toParts(new Date()))
+  const [end, setEnd] = useState<DateTimeParts>(() => toParts(new Date(initialEnd)))
   function confirm() {
     const iso = partsToIso(end)
     if (!iso) return onInvalid('Enter the end date and time.')
@@ -99,6 +102,7 @@ export function PromptDialog({ prompt, onDone }: Props) {
           ) : (
             <EndTimePicker
               start={prompt.start}
+              initialEnd={prompt.lastConfirmedAt}
               confirmLabel="Stop timer"
               busy={busy}
               onInvalid={setError}
@@ -132,6 +136,7 @@ export function PromptDialog({ prompt, onDone }: Props) {
           <p>The timer was still running. Choose the real end time, or discard this time.</p>
           <EndTimePicker
             start={prompt.start}
+            initialEnd={prompt.lastConfirmedAt}
             confirmLabel="Save end time"
             busy={busy}
             onInvalid={setError}

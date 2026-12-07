@@ -35,7 +35,7 @@ describe('App: first run (C2)', () => {
 })
 
 describe('App: open timer questions come from the state (I6)', () => {
-  const ask = { type: 'ask-end-time' as const, caseName: 'Smith', start: '2026-12-06T08:00:00-05:00' }
+  const ask = { type: 'ask-end-time' as const, caseName: 'Smith', start: '2026-12-06T08:00:00-05:00', lastConfirmedAt: '2026-12-06T08:00:00-05:00' }
 
   it('shows the dialog for a question already open when the window (re)loads, with no prompt event', async () => {
     installApi(makeState({ timerPrompts: [ask] }))
@@ -48,7 +48,7 @@ describe('App: open timer questions come from the state (I6)', () => {
     render(<App />)
     await screen.findByRole('dialog')
     act(() =>
-      api.emitState(makeState({ timerPrompts: [{ type: 'long-running', caseName: 'Adams', start: ask.start }] }))
+      api.emitState(makeState({ timerPrompts: [{ type: 'long-running', caseName: 'Adams', start: ask.start, lastConfirmedAt: ask.start }] }))
     )
     expect(await screen.findByRole('dialog')).toHaveTextContent(/still working on adams/i)
     act(() => api.emitState(makeState({ timerPrompts: [] })))

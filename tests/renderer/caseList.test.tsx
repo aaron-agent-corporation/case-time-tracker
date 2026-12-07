@@ -123,7 +123,7 @@ describe('App', () => {
     await screen.findByRole('searchbox')
     // Timer questions arrive in the state (I6), not as a one-off prompt event.
     await act(async () =>
-      api.emitState(makeState({ timerPrompts: [{ type: 'long-running', caseName: 'Adams', start: '2026-12-06T09:00:00-05:00' }] }))
+      api.emitState(makeState({ timerPrompts: [{ type: 'long-running', caseName: 'Adams', start: '2026-12-06T09:00:00-05:00', lastConfirmedAt: '2026-12-06T09:00:00-05:00' }] }))
     )
     expect(screen.getByRole('dialog')).toHaveTextContent(/still working on adams/i)
   })

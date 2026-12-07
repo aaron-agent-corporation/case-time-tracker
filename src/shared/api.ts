@@ -49,9 +49,10 @@ export interface AppState {
 
 export type Prompt =
   | { type: 'describe'; caseKey: string; entryId: string; caseName: string; actualSeconds: number }
-  | { type: 'long-running'; caseName: string; start: Iso }
+  /** lastConfirmedAt: when the user last confirmed they were working (the timer's start, or "still working"). */
+  | { type: 'long-running'; caseName: string; start: Iso; lastConfirmedAt: Iso }
   | { type: 'idle'; caseName: string; idleStartedAt: Iso; idleMinutes: number }
-  | { type: 'ask-end-time'; caseName: string; start: Iso }
+  | { type: 'ask-end-time'; caseName: string; start: Iso; lastConfirmedAt: Iso }
 
 /** The questions about a running timer, shown in the main window. */
 export type TimerPrompt = Exclude<Prompt, { type: 'describe' }>

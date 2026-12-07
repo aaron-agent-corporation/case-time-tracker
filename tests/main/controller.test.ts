@@ -431,7 +431,7 @@ describe('forgotten timers', () => {
     clock += 4 * 60 * MIN
     prompts = []
     ctl = await boot()
-    expect(prompts[0]).toEqual({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) })
+    expect(prompts[0]).toEqual({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) })
     await expect(ctl.startTimer(A)).rejects.toThrow(/end time/i)
     await expect(ctl.stopTimer()).rejects.toThrow(/end time/i)
     await ctl.answerEndTime(iso(T0 + 2 * 60 * MIN))
@@ -487,7 +487,7 @@ describe('forgotten timers', () => {
     expect(await ctl.checkLongRunning()).toBe(false)
     clock += 2 * MIN
     expect(await ctl.checkLongRunning()).toBe(true)
-    expect(prompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0) }])
+    expect(prompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) }])
     expect(await ctl.checkLongRunning()).toBe(false) // not repeated every minute
     await ctl.answerLongRunning('still-working')
     expect((await ctl.getState()).running?.lastConfirmedAt).toBe(iso(clock))
@@ -503,7 +503,24 @@ describe('forgotten timers', () => {
     await ctl.startTimer(S)
     clock += 200 * MIN
     expect(await ctl.checkLongRunning({ afterWake: true })).toBe(true)
-    expect(prompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) }])
+    expect(prompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) }])
+  })
+})
+
+describe('end-time questions carry when the timer was last confirmed (M9)', () => {
+  it('long-running and the later ask-end-time both carry lastConfirmedAt, in the prompt and the state', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 181 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    await ctl.answerLongRunning('still-working')
+    const confirmed = iso(clock)
+    clock += 200 * MIN
+    expect(await ctl.checkLongRunning({ afterWake: true })).toBe(true)
+    const ask = { type: 'ask-end-time', caseName: 'Smith', start: iso(T0), lastConfirmedAt: confirmed }
+    expect(prompts.at(-1)).toEqual(ask)
+    expect((await ctl.getState()).timerPrompts).toEqual([ask])
+    expect(prompts[0]).toEqual({ type: 'long-running', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) })
   })
 })
 
@@ -667,7 +684,7 @@ describe('open timer questions are part of the state, so a reload never loses th
     clock += 4 * 60 * MIN
     ctl = await boot()
     // A renderer that loads (or reloads) after the prompt event still sees the question.
-    expect((await ctl.getState()).timerPrompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) }])
+    expect((await ctl.getState()).timerPrompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) }])
     const pushed: AppState[] = []
     ctl.onState((s) => pushed.push(s))
     await ctl.answerEndTime('discard')
@@ -690,7 +707,7 @@ describe('open timer questions are part of the state, so a reload never loses th
     expect(pushed.at(-1)?.timerPrompts).toEqual([idle])
     clock += 160 * MIN
     expect(await ctl.checkLongRunning()).toBe(true)
-    expect(pushed.at(-1)?.timerPrompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0) }, { ...idle }])
+    expect(pushed.at(-1)?.timerPrompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) }, { ...idle }])
     await ctl.answerLongRunning('still-working')
     expect(pushed.at(-1)?.timerPrompts).toEqual([idle])
     await ctl.answerIdle('keep')
@@ -763,10 +780,10 @@ describe('sleep and screen lock count as time away (I4)', () => {
 
   it('notification text matches the prompt that is shown', () => {
     expect(notificationFor({ type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0), idleMinutes: 60 }).title).toMatch(/away 60 min/i)
-    const ask = notificationFor({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) })
+    const ask = notificationFor({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) })
     expect(ask.title).toMatch(/when did you stop working on Smith/i)
     expect(ask.body).not.toMatch(/long time/i)
-    expect(notificationFor({ type: 'long-running', caseName: 'Smith', start: iso(T0) }).title).toMatch(/still working on Smith/i)
+    expect(notificationFor({ type: 'long-running', caseName: 'Smith', start: iso(T0), lastConfirmedAt: iso(T0) }).title).toMatch(/still working on Smith/i)
   })
 })
 

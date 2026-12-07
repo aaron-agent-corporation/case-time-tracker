@@ -26,7 +26,7 @@ export function startMonitors(ctl: AppController, focusWindow: () => void): () =
       .checkLongRunning()
       .then(async (fired) => {
         const r = fired ? (await ctl.getState()).running : null
-        if (r) notify({ type: 'long-running', caseName: r.display, start: r.start })
+        if (r) notify({ type: 'long-running', caseName: r.display, start: r.start, lastConfirmedAt: r.lastConfirmedAt })
       })
       .catch(report)
 
