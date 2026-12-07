@@ -57,6 +57,9 @@ async function readLedger(caseDir: string) {
   return { header: rows[headerAt], body: rows.slice(headerAt + 1), top: rows.slice(0, headerAt) }
 }
 
+/** The ledger's total billed hours (the number in the Billed column of the total row). */
+const totalBilled = (ledger: { top: string[][] }) => ledger.top.find((r) => r[0] === 'Total billed (hrs)')?.[5]
+
 const conflictedCopies = async (dir: string) =>
   (await fs.readdir(dir)).filter((n) => /^Time Ledger.*\.xlsx$/i.test(n) && n !== LEDGER_FILE)
 
@@ -122,7 +125,7 @@ describe('two timekeepers on one office', () => {
 
     let ledger = await readLedger(smith)
     expect(ledger.header).toEqual(COLUMNS)
-    expect(ledger.top.flat().join('\n')).toContain('Total billed: 0.1 hrs') // 2:30 rounds up to one 6-minute increment
+    expect(totalBilled(ledger)).toBe('0.1') // 2:30 rounds up to one 6-minute increment
     expect(ledger.body).toEqual([['2026-12-07', 'AA', '9:00 AM', '9:02 AM', '0:02', '0.1', 'Reviewed complaint']])
     expect(await exists(join(smith, '.timeledger'))).toBe(true)
 
@@ -187,7 +190,7 @@ describe('two timekeepers on one office', () => {
     const top = ledger.top.flat().join('\n')
     expect(top).toContain('Alice Adams (AA)')
     expect(top).toContain('Bob Brown (BB)')
-    expect(top).toContain('Total billed: 0.8 hrs') // 0.1 + 0.5 + 0.2
+    expect(totalBilled(ledger)).toBe('0.8') // 0.1 + 0.5 + 0.2
     expect(await conflictedCopies(renamed)).toEqual([])
     const logs = (await fs.readdir(join(renamed, '.timeledger'))).filter((n) => n.startsWith('log-')).sort()
     expect(logs).toHaveLength(2) // one log file per install, nothing conflicted
@@ -211,7 +214,7 @@ describe('two timekeepers on one office', () => {
 
     ledger = await readLedger(renamed)
     expect(ledger.body[2]).toEqual(['2026-12-07', 'BB', '12:00 PM', '12:30 PM', '0:30', '0.5', 'Client call (extended)'])
-    expect(ledger.top.flat().join('\n')).toContain('Total billed: 1.1 hrs') // 0.1 + 0.5 + 0.5
+    expect(totalBilled(ledger)).toBe('1.1') // 0.1 + 0.5 + 0.5
     expect(await conflictedCopies(renamed)).toEqual([])
   })
 })

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import ExcelJS from 'exceljs'
 import type { BillingRule, Entry } from './types'
 import { readCaseLogs, resolveEntries } from './changeLog'
-import { billedMinutes, formatHours } from './rounding'
+import { billedMinutes } from './rounding'
 import { formatDuration, toLocalIso, wallClock } from './time'
 
 export const LEDGER_FILE = 'Time Ledger.xlsx'
@@ -22,9 +22,16 @@ export interface LedgerRow {
   start: string
   end: string
   actual: string
-  billed: string
+  /** Billed hours as a number (e.g. 1.1, 0.25); written with HOURS_FORMAT. */
+  billed: number
   description: string
 }
+
+/** Billed minutes as hours, to two decimals (a quarter-hour increment gives 0.25). */
+export const hours = (minutes: number): number => Math.round((minutes * 100) / 60) / 100
+/** Excel number format for billed hours: at least one decimal, a second only when needed. */
+export const HOURS_FORMAT = '0.0#'
+const BILLED_COL = 6
 
 const byStart = (a: Entry, b: Entry) => Date.parse(a.start) - Date.parse(b.start) || (a.id < b.id ? -1 : 1)
 
@@ -36,7 +43,7 @@ export function ledgerRow(e: Entry, billing: BillingRule): LedgerRow {
     start: s.time,
     end: wallClock(e.end).time,
     actual: formatDuration(e.actualSeconds),
-    billed: formatHours(billedMinutes(e.actualSeconds, billing)),
+    billed: hours(billedMinutes(e.actualSeconds, billing)),
     description: e.description
   }
 }
@@ -91,14 +98,19 @@ export async function writeLedger(
   ws.addRow([caseName]).font = { bold: true, size: 14 }
   ws.addRow([`Generated ${local.date} ${local.time}`])
   ws.addRow([NOTE])
-  ws.addRow([`Total billed: ${formatHours(totalMinutes)} hrs`])
-  for (const t of subtotals) ws.addRow([t.label, '', '', '', '', formatHours(t.minutes)])
+  // Totals are numbers in the Billed column, so they can be summed and checked in Excel.
+  const total = ws.addRow(['Total billed (hrs)', '', '', '', '', hours(totalMinutes)])
+  total.getCell(BILLED_COL).numFmt = HOURS_FORMAT
+  for (const t of subtotals) {
+    ws.addRow([t.label, '', '', '', '', hours(t.minutes)]).getCell(BILLED_COL).numFmt = HOURS_FORMAT
+  }
   ws.addRow([])
   const headerRow = ws.addRow(COLUMNS)
   headerRow.font = { bold: true }
   ws.views = [{ state: 'frozen', ySplit: headerRow.number }]
   for (const r of ledgerRows(entries, billing)) {
-    ws.addRow([r.date, r.timekeeper, r.start, r.end, r.actual, r.billed, r.description])
+    ws.addRow([r.date, r.timekeeper, r.start, r.end, r.actual, r.billed, r.description]).getCell(BILLED_COL).numFmt =
+      HOURS_FORMAT
   }
 
   const tmp = join(caseDir, `.Time Ledger.${randomUUID()}.tmp`)

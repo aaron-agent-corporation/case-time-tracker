@@ -5,7 +5,7 @@ import ExcelJS from 'exceljs'
 import type { BillingRule, CaseRef, Entry } from './types'
 import { billedMinutes } from './rounding'
 import { wallClock } from './time'
-import { COLUMNS, ledgerRow } from './ledger'
+import { COLUMNS, HOURS_FORMAT, hours, ledgerRow } from './ledger'
 import { displayNames } from './discovery'
 
 export interface MyTimeQuery {
@@ -69,9 +69,6 @@ export async function queryMyTime(
   })
   return { days, billedMinutes: days.reduce((n, d) => n + d.billedMinutes, 0), actualSeconds }
 }
-
-const hours = (minutes: number) => Math.round((minutes * 100) / 60) / 100
-const HOURS_FORMAT = '0.0#'
 
 export async function exportMyTime(r: MyTimeResult, title: string, outPath: string): Promise<void> {
   const wb = new ExcelJS.Workbook()
