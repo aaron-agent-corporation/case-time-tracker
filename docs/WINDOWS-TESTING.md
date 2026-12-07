@@ -21,7 +21,7 @@ Work through the checks in order. For each one, mark **Pass** or **Fail** in the
 
 ## 1. Install
 
-Download `Case Time Tracker Setup 0.1.0.exe` from the project's [Releases](https://github.com/aaron-agent-corporation/case-time-tracker/releases) page.
+Download `Case.Time.Tracker.Setup.0.1.0.exe` from the project's [Releases](https://github.com/aaron-agent-corporation/case-time-tracker/releases) page.
 
 | # | Do this | Expect this |
 |---|---|---|

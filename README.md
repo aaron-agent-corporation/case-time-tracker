@@ -54,9 +54,9 @@ Download the installer for your computer from [Releases](https://github.com/aaro
 
 | Computer | File |
 |---|---|
-| Mac with Apple silicon (M1 or later) | `Case Time Tracker-0.1.0-arm64.dmg` |
-| Mac with an Intel processor | `Case Time Tracker-0.1.0.dmg` |
-| Windows 10/11, 64-bit | `Case Time Tracker Setup 0.1.0.exe` |
+| Mac with Apple silicon (M1 or later) | `Case.Time.Tracker-0.1.0-arm64.dmg` |
+| Mac with an Intel processor | `Case.Time.Tracker-0.1.0.dmg` |
+| Windows 10/11, 64-bit | `Case.Time.Tracker.Setup.0.1.0.exe` |
 
 The app isn't signed with an Apple or Microsoft developer certificate, so both systems warn that it comes from an unidentified developer the first time. That is expected. The steps below get past it once; after that the app opens normally.
 
@@ -78,7 +78,7 @@ The app's icon appears in the menu bar at the top of the screen. While a timer r
 
 ### Windows
 
-1. Run `Case Time Tracker Setup 0.1.0.exe`.
+1. Run `Case.Time.Tracker.Setup.0.1.0.exe`.
 2. If **"Windows protected your PC"** appears, click **More info**, then **Run anyway**.
 3. Follow the installer. It installs for the current user only (no administrator rights needed), and you can choose the folder.
 
