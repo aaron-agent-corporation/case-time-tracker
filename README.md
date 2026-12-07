@@ -10,6 +10,7 @@ Each case is simply a folder in a shared location, such as a network drive, Drop
 |---|---|
 | **Status** | Version 0.1.0. Used and tested on macOS. **The Windows build has not yet been run on a Windows PC.** See [Windows: install and test](docs/WINDOWS-TESTING.md). |
 | **Platforms** | macOS (Apple silicon and Intel), Windows 10/11 (64-bit) |
+| **Easiest setup** | Paste [this prompt](#easiest-let-an-ai-assistant-set-it-up) into an AI assistant such as Claude, and it sets the app up with you |
 | **Download** | [Releases](https://github.com/aaron-agent-corporation/case-time-tracker/releases) |
 
 ---
@@ -51,6 +52,68 @@ Each case is simply a folder in a shared location, such as a network drive, Drop
 
 ## Install
 
+### Easiest: let an AI assistant set it up
+
+Copy the prompt below and paste it into an AI assistant that can work on your computer, such as Claude Code in the Claude desktop app. It checks what it can do, downloads the right installer, installs the app, asks you the setup questions one at a time and walks you through first use.
+
+A chat-only assistant (one that can't download files or run anything) can still use the same prompt to walk you through each step by hand. The app itself needs no accounts, connectors or integrations.
+
+```text
+Please install and set up Case Time Tracker on this computer for me.
+
+About the app: a free desktop time tracker for law offices, for Mac and Windows. Each sub-folder of a
+"cases" folder is a case. I click a case to time it, and the app keeps a Time Ledger.xlsx in each case
+folder. It needs no accounts, internet services, connectors or integrations. Project page and full
+instructions: https://github.com/aaron-agent-corporation/case-time-tracker (read its README first).
+
+1. Check what you can do here. Installing needs someone to download a file and open it on this
+   computer. If you can't do that yourself, don't stop: walk me through each step one at a time and
+   wait for me to say it's done. Tell me which way we're doing it.
+
+2. Find out what this computer is: a Mac with Apple silicon, a Mac with Intel, or Windows (64-bit).
+   Tell me what you found.
+
+3. Download the matching installer from the latest release:
+   https://github.com/aaron-agent-corporation/case-time-tracker/releases/latest
+   - Mac with Apple silicon: Case.Time.Tracker-<version>-arm64.dmg
+   - Mac with Intel:         Case.Time.Tracker-<version>.dmg
+   - Windows:                Case.Time.Tracker.Setup.<version>.exe
+
+4. Install it. The app isn't signed by Apple or Microsoft, so the system will warn about it the first
+   time. Don't click through security warnings for me; tell me exactly what to click.
+   - Mac: copy Case Time Tracker into Applications. The first launch is blocked; I allow it in
+     System Settings > Privacy & Security > Open Anyway. If macOS says the app "is damaged", ask me
+     before running: xattr -cr "/Applications/Case Time Tracker.app"
+   - Windows: run the installer. If "Windows protected your PC" appears, I click More info > Run
+     anyway. The Windows version hasn't been tested yet: tell me so, and point me to
+     docs/WINDOWS-TESTING.md in the project.
+
+5. Before I open the app, ask me these one at a time:
+   - My name and initials. Initials must be unique in my office.
+   - Which folder holds my case folders (each sub-folder is one case), and whether it's shared
+     (network drive, Dropbox, OneDrive) or only on this computer. If coworkers will use the app too,
+     we must all use the same shared folder.
+   - Whether I'm the first in my office to set this up (I become a reviewer) or joining an office
+     that already uses it.
+   - Any sub-folders that aren't cases, such as _Admin or Forms.
+   - How we bill: the increment (6 minutes = 0.1 hour), round up or to the nearest, and any minimum.
+   Check that the folder exists and that I can open it. Don't create, move, rename or delete anything
+   in my case folders, and don't open any client files.
+
+6. Have me open the app and guide me through it screen by screen with my answers: name and initials,
+   Add case folder, then Settings > Case Locations (untick folders that aren't cases), Settings >
+   Office (billing rule, if I'm the first) and Settings > Timers > Launch at login if I want it to
+   start automatically.
+
+7. Have me make one test entry: start a timer on a case, stop it after at least a minute, type a
+   description and check that it appears. Then show me how to delete it.
+
+8. Finish with a short summary: what's set up, where my time is saved, and what's left, such as
+   setting up coworkers on their own computers with the same shared folder.
+```
+
+### By hand
+
 Download the installer for your computer from [Releases](https://github.com/aaron-agent-corporation/case-time-tracker/releases).
 
 | Computer | File |
@@ -61,7 +124,7 @@ Download the installer for your computer from [Releases](https://github.com/aaro
 
 The app isn't signed with an Apple or Microsoft developer certificate, so both systems warn that it comes from an unidentified developer the first time. That is expected. The steps below get past it once; after that the app opens normally.
 
-### Mac
+#### Mac
 
 1. Open the `.dmg` and drag **Case Time Tracker** into **Applications**.
 2. Double-click the app in Applications. macOS blocks it the first time; click **Done** (or **OK**).
@@ -77,7 +140,7 @@ The app isn't signed with an Apple or Microsoft developer certificate, so both s
 
 The app's icon appears in the menu bar at the top of the screen. While a timer runs, the case name and elapsed time show next to it.
 
-### Windows
+#### Windows
 
 1. Run `Case.Time.Tracker.Setup.0.1.0.exe`.
 2. If **"Windows protected your PC"** appears, click **More info**, then **Run anyway**.
