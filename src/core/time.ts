@@ -31,3 +31,13 @@ export function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(Math.max(0, totalSeconds) / 60)
   return `${Math.floor(mins / 60)}:${p2(mins % 60)}`
 }
+
+const ymd = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
+
+/** Monday–Sunday week containing the machine-local date of `today`. Lives here (no Node imports) so the renderer can use it. */
+export function weekRange(today: Date): { from: string; to: string } {
+  const daysSinceMonday = (today.getDay() + 6) % 7
+  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysSinceMonday)
+  const to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6)
+  return { from: ymd(from), to: ymd(to) }
+}

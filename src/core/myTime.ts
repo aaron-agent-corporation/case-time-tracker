@@ -24,16 +24,7 @@ export interface MyTimeResult {
   actualSeconds: number
 }
 
-const p2 = (n: number) => String(n).padStart(2, '0')
-const ymd = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
-
-/** Monday–Sunday week containing the machine-local date of `today`. */
-export function weekRange(today: Date): { from: string; to: string } {
-  const daysSinceMonday = (today.getDay() + 6) % 7
-  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysSinceMonday)
-  const to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6)
-  return { from: ymd(from), to: ymd(to) }
-}
+export { weekRange } from './time'
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 

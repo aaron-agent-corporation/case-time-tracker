@@ -65,3 +65,19 @@ ul.history li { margin-bottom: 10px; }
 .setup { max-width: 480px; padding-top: 48px; }
 .prompt-window { padding: 16px; }
 .prompt-window h1 { margin-bottom: 0; }
+
+.settings h3 { font-size: 1rem; margin: 12px 0 4px; }
+label.check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+label.check input { width: auto; margin: 0; }
+ul.locations, ul.timekeepers, ul.mytime-rows { list-style: none; margin: 0; padding: 0; }
+ul.locations > li { margin-bottom: 12px; }
+.location-head { display: flex; align-items: center; gap: 8px; }
+.location-head .path, .path { flex: 1; word-break: break-all; font-family: ui-monospace, monospace; font-size: 0.9rem; }
+.location-head .path { flex: 1; }
+.my-time .range button.primary { color: #fff; }
+.day h2 { display: flex; justify-content: space-between; }
+button.mytime-row { display: flex; width: 100%; gap: 12px; align-items: center; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; }
+button.mytime-row .desc { flex: 1; }
+button.mytime-row .case { font-weight: 600; min-width: 120px; }
+button.mytime-row .billed { font-variant-numeric: tabular-nums; }
+.period-total { text-align: right; font-size: 1.1rem; }

@@ -4,11 +4,12 @@ import { useAppState } from './useAppState'
 import { Setup } from './screens/Setup'
 import { CaseList } from './screens/CaseList'
 import { CaseDetail } from './screens/CaseDetail'
+import { Settings } from './screens/Settings'
+import { MyTime } from './screens/MyTime'
 import { Prompt as DescribePrompt } from './screens/Prompt'
 import { PromptDialog } from './components/PromptDialogs'
 
 type MainPrompt = Exclude<Prompt, { type: 'describe' }>
-/** Task 12 adds the Settings and My Time screens for these views. */
 type View = { name: 'list' } | { name: 'case'; key: string } | { name: 'settings' } | { name: 'mytime' }
 
 function useHash(): string {
@@ -59,7 +60,11 @@ function MainWindow() {
           <button onClick={() => setDismissed((d) => new Set([...d, ...warnings]))}>Dismiss</button>
         </div>
       )}
-      {view.name === 'case' && openCase ? (
+      {view.name === 'settings' ? (
+        <Settings state={state} onBack={() => setView({ name: 'list' })} />
+      ) : view.name === 'mytime' ? (
+        <MyTime state={state} onBack={() => setView({ name: 'list' })} />
+      ) : view.name === 'case' && openCase ? (
         <CaseDetail caseKey={openCase.key} caseName={openCase.display} onBack={() => setView({ name: 'list' })} />
       ) : (
         <CaseList
