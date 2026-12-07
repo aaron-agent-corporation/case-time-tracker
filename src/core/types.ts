@@ -35,3 +35,10 @@ export interface CaseRef {
   name: string
   locationPath: string
 }
+
+export interface OfficeSettings {
+  version: 1
+  billing: BillingRule
+  reviewers: string[]
+  timekeepers: Actor[]
+}
