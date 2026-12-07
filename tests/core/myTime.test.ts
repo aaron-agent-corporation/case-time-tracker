@@ -132,3 +132,36 @@ describe('exportMyTime', () => {
     expect(last.getCell(7).value).toBe(0.5)
   })
 })
+
+describe('same-named case folders (I7)', () => {
+  const S1: CaseRef = { key: '/Volumes/Shared/Clients/Smith', name: 'Smith', locationPath: '/Volumes/Shared/Clients' }
+  const S2: CaseRef = { key: '/Volumes/Shared/Archive/Smith', name: 'Smith', locationPath: '/Volumes/Shared/Archive' }
+  const two = async (c: CaseRef) => ({
+    fromBackupOnly: false,
+    entries: [
+      c.key === S1.key
+        ? entry('s1', 'AW', '2026-12-07T09:00:00-05:00', '2026-12-07T09:30:00-05:00')
+        : entry('s2', 'AW', '2026-12-07T10:00:00-05:00', '2026-12-07T10:30:00-05:00')
+    ]
+  })
+
+  it('rows carry the display name the case list uses, and the export writes it', async () => {
+    const r = await queryMyTime({ ...range, timekeeper: 'AW' }, [S1, S2], two, billing)
+    expect(r.days[0].rows.map((x) => x.caseDisplay)).toEqual(['Smith (Shared/Clients)', 'Smith (Shared/Archive)'])
+    const dir = await fs.mkdtemp(join(tmpdir(), 'mytime-'))
+    const out = join(dir, 'My Time.xlsx')
+    await exportMyTime(r, 'title', out)
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(out)
+    const ws = wb.worksheets[0]
+    const header = (ws.views[0] as { ySplit: number }).ySplit
+    expect([ws.getRow(header + 1).getCell(2).value, ws.getRow(header + 2).getCell(2).value]).toEqual([
+      'Smith (Shared/Clients)', 'Smith (Shared/Archive)'
+    ])
+  })
+
+  it('a unique case name is shown as is', async () => {
+    const r = await queryMyTime({ ...range, timekeeper: 'AW' }, [A, B, C], list, billing)
+    expect(r.days[0].rows.map((x) => x.caseDisplay)).toEqual(['Alpha', 'Beta'])
+  })
+})

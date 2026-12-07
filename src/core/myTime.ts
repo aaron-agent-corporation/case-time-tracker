@@ -6,6 +6,7 @@ import type { BillingRule, CaseRef, Entry } from './types'
 import { billedMinutes } from './rounding'
 import { wallClock } from './time'
 import { COLUMNS, ledgerRow } from './ledger'
+import { displayNames } from './discovery'
 
 export interface MyTimeQuery {
   from: string
@@ -14,6 +15,8 @@ export interface MyTimeQuery {
 }
 export interface MyTimeRow {
   caseRef: CaseRef
+  /** The case's name as the case list shows it (same-named folders get their location added). */
+  caseDisplay: string
   entry: Entry
   billedMinutes: number
   stale: boolean
@@ -35,6 +38,7 @@ export async function queryMyTime(
   billing: BillingRule
 ): Promise<MyTimeResult> {
   const who = q.timekeeper.toUpperCase()
+  const names = displayNames(cases)
   const byDay = new Map<string, MyTimeRow[]>()
   let actualSeconds = 0
   for (const caseRef of cases) {
@@ -45,6 +49,7 @@ export async function queryMyTime(
       if (date < q.from || date > q.to) continue
       const row: MyTimeRow = {
         caseRef,
+        caseDisplay: names.get(caseRef.key) ?? caseRef.name,
         entry,
         billedMinutes: billedMinutes(entry.actualSeconds, billing),
         stale: fromBackupOnly
@@ -57,7 +62,7 @@ export async function queryMyTime(
     const rows = byDay.get(date)!.sort(
       (a, b) =>
         Date.parse(a.entry.start) - Date.parse(b.entry.start) ||
-        cmp(a.caseRef.name, b.caseRef.name) ||
+        cmp(a.caseDisplay, b.caseDisplay) ||
         cmp(a.entry.id, b.entry.id)
     )
     return { date, rows, billedMinutes: rows.reduce((n, r) => n + r.billedMinutes, 0) }
@@ -85,7 +90,7 @@ export async function exportMyTime(r: MyTimeResult, title: string, outPath: stri
       // l.billed is unused: billed is written as a number from row.billedMinutes
       const l = ledgerRow(row.entry, { incrementMinutes: 1, rounding: 'up', minimumMinutes: null })
       const added = ws.addRow([
-        l.date, row.caseRef.name, l.timekeeper, l.start, l.end, l.actual, hours(row.billedMinutes), l.description
+        l.date, row.caseDisplay, l.timekeeper, l.start, l.end, l.actual, hours(row.billedMinutes), l.description
       ])
       added.getCell(7).numFmt = HOURS_FORMAT
     }

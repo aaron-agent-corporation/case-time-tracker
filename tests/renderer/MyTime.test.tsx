@@ -14,13 +14,14 @@ const entry = (id: string, description = 'Work'): Entry => ({
   actualSeconds: 3600, createdAt: '2026-12-02T10:00:00-05:00', updatedAt: '2026-12-02T10:00:00-05:00'
 })
 const caseRef = { key: '/cases/Smith', name: 'Smith', locationPath: '/cases' }
+const caseDisplay = 'Smith'
 const result: MyTimeResult = {
   days: [
     { date: '2026-12-02', billedMinutes: 90, rows: [
-      { caseRef, entry: entry('e1', 'Draft motion'), billedMinutes: 60, stale: false },
-      { caseRef, entry: entry('e2', 'Call'), billedMinutes: 30, stale: true }
+      { caseRef, caseDisplay, entry: entry('e1', 'Draft motion'), billedMinutes: 60, stale: false },
+      { caseRef, caseDisplay, entry: entry('e2', 'Call'), billedMinutes: 30, stale: true }
     ] },
-    { date: '2026-12-03', billedMinutes: 6, rows: [{ caseRef, entry: entry('e3', 'Email'), billedMinutes: 6, stale: false }] }
+    { date: '2026-12-03', billedMinutes: 6, rows: [{ caseRef, caseDisplay, entry: entry('e3', 'Email'), billedMinutes: 6, stale: false }] }
   ],
   billedMinutes: 96,
   actualSeconds: 7200
@@ -143,5 +144,22 @@ describe('MyTime', () => {
     await screen.findByText(/cannot be edited/i)
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Delete entry' })).toBeNull()
+  })
+})
+
+describe('MyTime: same-named cases (I7)', () => {
+  it('shows each row with its case display name, so two Smith folders look different', async () => {
+    const two: MyTimeResult = {
+      days: [{ date: '2026-12-02', billedMinutes: 120, rows: [
+        { caseRef, caseDisplay: 'Smith (Shared/Clients)', entry: entry('x1', 'One'), billedMinutes: 60, stale: false },
+        { caseRef: { key: '/archive/Smith', name: 'Smith', locationPath: '/archive' }, caseDisplay: 'Smith (Shared/Archive)',
+          entry: entry('x2', 'Two'), billedMinutes: 60, stale: false }
+      ] }],
+      billedMinutes: 120,
+      actualSeconds: 7200
+    }
+    show(state(), { myTime: vi.fn(async () => two) })
+    expect(await screen.findByText('Smith (Shared/Clients)')).toBeInTheDocument()
+    expect(screen.getByText('Smith (Shared/Archive)')).toBeInTheDocument()
   })
 })

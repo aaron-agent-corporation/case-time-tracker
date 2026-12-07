@@ -1060,6 +1060,29 @@ describe('my time, export and prefs', () => {
     expect(await exists(picks.save)).toBe(true)
   })
 
+  it('My Time and its export tell two same-named case folders apart, as the case list does (I7)', async () => {
+    await setupReviewer()
+    const loc2 = join(root, 'Archive')
+    const S2 = join(loc2, 'Smith')
+    await fs.mkdir(S2, { recursive: true })
+    picks.folder = loc2
+    await ctl.addLocation()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30, 'first'))
+    await ctl.addManual(S2, span(T0 - 30 * MIN, 12, 'second'))
+    const shown = (await ctl.getState()).cases.filter((c) => c.name === 'Smith').map((c) => [c.key, c.display])
+    expect(new Set(shown.map(([, d]) => d)).size).toBe(2)
+    const q = { from: '2026-12-01', to: '2026-12-31', timekeeper: 'AA' }
+    const rows = (await ctl.myTime(q)).days.flatMap((d) => d.rows)
+    expect(rows.map((r) => [r.caseRef.key, r.caseDisplay])).toEqual(shown.sort((a, b) => (a[0] === S ? -1 : b[0] === S ? 1 : 0)))
+    picks.save = join(root, 'mine.xlsx')
+    await ctl.exportMyTime(q)
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(picks.save)
+    const ws = wb.worksheets[0]
+    const header = (ws.views[0] as { ySplit: number }).ySplit
+    expect([ws.getRow(header + 1).getCell(2).value, ws.getRow(header + 2).getCell(2).value]).toEqual(rows.map((r) => r.caseDisplay))
+  })
+
   it('setLocalPrefs saves prefs and applies launch at login', async () => {
     ctl = await boot()
     expect(setLoginItem).toHaveBeenCalledWith(false)

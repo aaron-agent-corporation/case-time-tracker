@@ -95,7 +95,7 @@ function Row({ row, onOpen }: { row: MyTimeRow; onOpen: () => void }) {
   return (
     <li>
       <button className="mytime-row" onClick={onOpen}>
-        <span className="case">{row.caseRef.name}</span>
+        <span className="case">{row.caseDisplay}</span>
         <span className="when">
           {wallClock(entry.start).time}–{wallClock(entry.end).time}
         </span>
