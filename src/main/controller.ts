@@ -8,7 +8,8 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Actor, BillingRule, CaseRef, EntryValues, Iso, OfficeSettings, Profile } from '../core/types'
 import { loadLocalSettings, newProfile, saveLocalSettings, type LocalSettings } from '../core/localSettings'
 import {
-  DEFAULT_BILLING, OFFICE_FILE, createOffice, findOfficeFile, joinOffice, readOffice, updateOffice
+  DEFAULT_BILLING, OFFICE_FILE, InitialsTakenError, changeTimekeeper, createOffice, findOfficeFile, joinOffice,
+  readOffice, updateOffice
 } from '../core/office'
 import { displayNames, scanLocations, type ScanResult } from '../core/discovery'
 import { LocalBackup, findMovedCases } from '../core/backup'
@@ -77,6 +78,8 @@ export class AppController implements Api {
   private entries: EntryService | null = null
   private office: OfficeSettings | null = null
   private officeStale = false
+  /** Why joining or creating the office file last failed (cleared once an office is joined). */
+  private officeError: string | null = null
   private scan: ScanResult = { cases: [], folders: [], unavailableLocations: [] }
   private corruptLogs = new Map<string, { name: string; files: string[] }>()
   /** This user's actual seconds per entry started today, per case (billed at render time). */
@@ -220,6 +223,8 @@ export class AppController implements Api {
         available: c.available
       })),
       officeFilePath: s.officeFilePath,
+      officeError: s.officeFilePath ? null : this.officeError,
+      canChangeProfile: !!s.profile && !this.hasEntries(),
       folders: this.scan.folders,
       unavailableLocations: this.scan.unavailableLocations,
       running: r ? { ...r, display: names.get(r.caseRef.key) ?? r.caseRef.name } : null,
@@ -234,6 +239,12 @@ export class AppController implements Api {
   private warnings(): string[] {
     const out = [...this.startupWarnings]
     const file = this.settings.officeFilePath
+    if (this.settings.profile && !file && this.settings.locations.length > 0) {
+      out.push(
+        `This computer is not connected to an office settings file yet${this.officeError ? ` (${this.officeError})` : ''}. ` +
+          'Until it is, billing uses the default 0.1-hour increments and reviewer actions are unavailable.'
+      )
+    }
     if (this.officeStale && file) {
       out.push(
         this.office
@@ -391,17 +402,39 @@ export class AppController implements Api {
     }
   }
 
-  /** With a profile and at least one location but no office yet: join one that exists, else create it. */
+  private hasEntries(): boolean {
+    return this.backup.caseKeys().length > 0
+  }
+
+  /**
+   * With a profile and at least one location but no office yet: join one that exists, else create it.
+   * A failure is remembered (shown on Setup and as a warning) and retried on every rescan.
+   */
   private async ensureOffice(preferredLocation?: string): Promise<void> {
     const p = this.settings.profile
     const locs = this.settings.locations.map((l) => l.path)
     if (!p || this.settings.officeFilePath || locs.length === 0) return
-    const found = await findOfficeFile(locs)
-    if (found) {
-      await this.applyOffice(found, await joinOffice(found, p))
-    } else {
-      const created = await createOffice(preferredLocation ?? locs[0], p)
-      await this.applyOffice(created.path, created.office)
+    try {
+      const found = await findOfficeFile(locs)
+      if (found) {
+        await this.applyOffice(found, await joinOffice(found, p))
+      } else {
+        const where = preferredLocation ?? locs[0]
+        let created: Awaited<ReturnType<typeof createOffice>>
+        try {
+          created = await createOffice(where, p)
+        } catch (e) {
+          throw new Error(
+            `Couldn't create the office settings file (${OFFICE_FILE}) in ${where}: ${(e as Error).message}. ` +
+              'Check that you can save files in that folder, add another case folder, or choose an existing office file.'
+          )
+        }
+        await this.applyOffice(created.path, created.office)
+      }
+      this.officeError = null
+    } catch (e) {
+      this.officeError = e instanceof InitialsTakenError ? `${e.message}. Choose different initials.` : (e as Error).message
+      throw e
     }
   }
 
@@ -413,12 +446,20 @@ export class AppController implements Api {
     if (!n) throw new ValidationError('Please enter your name.')
     if (!INITIALS_RE.test(i)) throw new ValidationError('Initials must be 1 to 5 letters or digits.')
     const prev = this.settings.profile
-    if (prev && (this.settings.officeFilePath || this.backup.caseKeys().length > 0)) {
-      throw new Error('This install is already set up; the name and initials can no longer be changed.')
+    const changed = !prev || prev.name !== n || prev.initials !== i
+    if (prev && changed && this.hasEntries()) {
+      throw new Error('Time has already been recorded on this computer, so the name and initials can no longer be changed.')
     }
-    this.settings.profile = { ...newProfile(n, i), ...(prev ? { installId: prev.installId } : {}) }
-    await this.saveSettings()
-    this.makeEntryService()
+    if (changed) {
+      const next: Profile = { ...newProfile(n, i), ...(prev ? { installId: prev.installId } : {}) }
+      const file = this.settings.officeFilePath
+      // Already in an office: update it first, so taken initials are refused before anything changes here.
+      if (prev && file) await this.applyOffice(file, await changeTimekeeper(file, prev, next))
+      this.settings.profile = next
+      await this.saveSettings()
+      this.makeEntryService()
+      this.emitState()
+    }
     try {
       await this.ensureOffice()
     } finally {
@@ -482,6 +523,7 @@ export class AppController implements Api {
 
   private async doRescan(): Promise<void> {
     if (this.disposed) return
+    await this.ensureOffice().catch((e) => this.log('joining the office failed', e))
     await this.loadOffice()
     this.scan = await scanLocations(this.settings.locations)
     const profile = this.settings.profile

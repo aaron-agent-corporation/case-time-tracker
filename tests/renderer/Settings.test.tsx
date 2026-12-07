@@ -34,6 +34,32 @@ const show = (s: AppState, over: Record<string, unknown> = {}) => {
   return api
 }
 
+describe('Settings: changing name and initials (C2)', () => {
+  it('is allowed while this install has no entries', async () => {
+    const api = show(base({ canChangeProfile: true }))
+    const profile = screen.getByRole('region', { name: 'Profile' })
+    await userEvent.click(within(profile).getByRole('button', { name: /change name or initials/i }))
+    await userEvent.clear(within(profile).getByLabelText(/initials/i))
+    await userEvent.type(within(profile).getByLabelText(/initials/i), 'AN')
+    await userEvent.click(within(profile).getByRole('button', { name: /save/i }))
+    expect(api.setupProfile).toHaveBeenCalledWith('Ann Attorney', 'AN')
+  })
+
+  it('shows the error when the new initials are refused', async () => {
+    show(base({ canChangeProfile: true }), { setupProfile: vi.fn(async () => { throw new Error('Initials BB are already used by Bob Barrister') }) })
+    const profile = screen.getByRole('region', { name: 'Profile' })
+    await userEvent.click(within(profile).getByRole('button', { name: /change name or initials/i }))
+    await userEvent.click(within(profile).getByRole('button', { name: /save/i }))
+    expect(await within(profile).findByRole('alert')).toHaveTextContent(/already used by Bob Barrister/)
+  })
+
+  it('is disabled once entries exist', () => {
+    show(base({ canChangeProfile: false }))
+    const profile = screen.getByRole('region', { name: 'Profile' })
+    expect(within(profile).getByRole('button', { name: /change name or initials/i })).toBeDisabled()
+  })
+})
+
 describe('Settings: profile and locations', () => {
   it('shows the profile read-only', () => {
     show(base())

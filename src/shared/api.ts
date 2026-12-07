@@ -26,6 +26,10 @@ export interface AppState {
   /** Recently used cases first (by this install's latest entry), then by name. */
   cases: CaseRow[]
   officeFilePath: string | null
+  /** Why joining or creating the office file failed; set only while there is no office file. */
+  officeError: string | null
+  /** Name and initials can still be changed: this install has no entries yet. */
+  canChangeProfile: boolean
   folders: ScanResult['folders']
   unavailableLocations: string[]
   running: (Running & { display: string }) | null

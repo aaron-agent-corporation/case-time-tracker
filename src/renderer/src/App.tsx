@@ -43,7 +43,9 @@ function MainWindow() {
 
   if (error) return <p role="alert" className="error">{error}</p>
   if (!state) return <p className="muted">Loading...</p>
-  if (!state.profile) return <Setup />
+  // Until this install has joined (or created) an office file, stay on Setup: running without one would bill
+  // with the default rule and could use someone else's initials.
+  if (!state.profile || !state.officeFilePath) return <Setup state={state} />
 
   const warnings = state.warnings.filter((w) => !dismissed.has(w))
   const openCase = view.name === 'case' ? state.cases.find((c) => c.key === view.key) : undefined

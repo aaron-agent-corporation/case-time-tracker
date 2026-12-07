@@ -161,14 +161,80 @@ describe('profile, locations and the office file', () => {
     expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
   })
 
-  it('setupProfile validates input and cannot change the profile once an office is joined', async () => {
+  it('setupProfile validates input and cannot change the profile once this install has entries', async () => {
     ctl = await boot()
     await expect(ctl.setupProfile('  ', 'AA')).rejects.toThrow(/name/i)
     await expect(ctl.setupProfile('Alice', 'A/B')).rejects.toThrow(/initials/i)
     await ctl.setupProfile('Alice Adams', 'AA')
     picks.folder = loc
     await ctl.addLocation()
-    await expect(ctl.setupProfile('Alice Adams', 'AL')).rejects.toThrow(/already set up/i)
+    expect((await ctl.getState()).canChangeProfile).toBe(true)
+    await ctl.addManual(S, span(T0 - 60 * MIN, 10))
+    expect((await ctl.getState()).canChangeProfile).toBe(false)
+    await expect(ctl.setupProfile('Alice Adams', 'AL')).rejects.toThrow(/can no longer be changed/i)
+    expect((await ctl.getState()).profile?.initials).toBe('AA')
+  })
+
+  it('first run with taken initials: no office, a persistent warning with the reason, retried on every rescan (C2)', async () => {
+    await createOffice(loc, { name: 'Andy Apple', initials: 'AA' })
+    ctl = await boot()
+    await ctl.setupProfile('Alice Adams', 'AA')
+    picks.folder = loc
+    await expect(ctl.addLocation()).rejects.toThrow(/already used by Andy Apple/)
+    let s = await ctl.getState()
+    expect(s.officeFilePath).toBeNull()
+    expect(s.officeError).toMatch(/already used by Andy Apple/)
+    expect(s.warnings.some((w) => /office/i.test(w) && /default/i.test(w) && /Andy Apple/.test(w))).toBe(true)
+    // Still refused on the next rescan...
+    await ctl.refresh()
+    expect((await ctl.getState()).officeFilePath).toBeNull()
+    // ...and joined automatically once the conflict is gone (Andy's entry renamed by a reviewer).
+    const office = JSON.parse(await fs.readFile(join(loc, OFFICE_FILE), 'utf8'))
+    office.timekeepers = [{ name: 'Andy Apple', initials: 'AP' }]
+    office.reviewers = ['AP']
+    await fs.writeFile(join(loc, OFFICE_FILE), JSON.stringify(office))
+    await ctl.refresh()
+    s = await ctl.getState()
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+    expect(s.officeError).toBeNull()
+    expect(s.warnings.some((w) => /office/i.test(w) && /default/i.test(w))).toBe(false)
+  })
+
+  it('first run where the office file cannot be created: error, warning, and creation on a later rescan (C2)', async () => {
+    ctl = await boot()
+    await ctl.setupProfile('Alice Adams', 'AA')
+    await fs.chmod(loc, 0o555)
+    try {
+      picks.folder = loc
+      await expect(ctl.addLocation()).rejects.toThrow(/office settings file/i)
+      const s = await ctl.getState()
+      expect(s.officeFilePath).toBeNull()
+      expect(s.officeError).toMatch(/office settings file/i)
+      expect(s.warnings.some((w) => /default/i.test(w))).toBe(true)
+    } finally {
+      await fs.chmod(loc, 0o755)
+    }
+    await ctl.refresh()
+    const s = await ctl.getState()
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+    expect(s.isReviewer).toBe(true)
+  })
+
+  it('name and initials can be changed while there are no entries; the office is updated (C2)', async () => {
+    await setupReviewer()
+    await ctl.setupProfile('Alice Adams', 'AL')
+    let s = await ctl.getState()
+    expect(s.profile).toMatchObject({ name: 'Alice Adams', initials: 'AL' })
+    expect(s.office?.timekeepers).toContainEqual({ name: 'Alice Adams', initials: 'AL' })
+    expect(s.isReviewer).toBe(true) // reviewer rights follow the person to the new initials
+    await ctl.setupProfile('Alice B. Adams', 'AL') // a name-only change is not an initials clash with herself
+    s = await ctl.getState()
+    expect(s.profile?.name).toBe('Alice B. Adams')
+    expect(s.office?.timekeepers).toContainEqual({ name: 'Alice B. Adams', initials: 'AL' })
+    // Initials that belong to someone else are refused and nothing changes.
+    await bootBob()
+    await expect(ctl.setupProfile('Alice B. Adams', 'BB')).rejects.toThrow(/already used by Bob Brown/)
+    expect((await ctl.getState()).profile?.initials).toBe('AL')
   })
 
   it('addLocation rejects duplicate, nested and containing paths', async () => {

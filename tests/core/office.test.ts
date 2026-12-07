@@ -10,6 +10,7 @@ import {
   createOffice,
   findOfficeFile,
   joinOffice,
+  changeTimekeeper,
   readOffice,
   updateOffice
 } from '../../src/core/office'
@@ -126,4 +127,18 @@ describe('office', () => {
   it('updateOffice throws when the file is unreadable rather than using defaults', async () => {
     await expect(updateOffice(path.join(dir, OFFICE_FILE), aaron, (o) => o)).rejects.toThrow()
   })
+
+  it('changeTimekeeper renames in place, adds new initials with reviewer rights, refuses someone else\'s', async () => {
+    const { path: file } = await createOffice(dir, aaron)
+    await joinOffice(file, { name: 'Bea Bell', initials: 'BB' })
+    let o = await changeTimekeeper(file, aaron, { name: 'Aaron J. Whaley', initials: 'aw' })
+    expect(o.timekeepers).toEqual([{ name: 'Aaron J. Whaley', initials: 'AW' }, { name: 'Bea Bell', initials: 'BB' }])
+    o = await changeTimekeeper(file, { name: 'Aaron J. Whaley', initials: 'AW' }, { name: 'Aaron J. Whaley', initials: 'AJ' })
+    expect(o.timekeepers.map((t) => t.initials)).toEqual(['AW', 'BB', 'AJ'])
+    expect(o.reviewers).toEqual(['AW', 'AJ'])
+    await expect(changeTimekeeper(file, { name: 'Aaron J. Whaley', initials: 'AJ' }, { name: 'Aaron', initials: 'BB' }))
+      .rejects.toBeInstanceOf(InitialsTakenError)
+    expect((await readJson<OfficeSettings>(file))).toMatchObject({ ok: true, value: { reviewers: ['AW', 'AJ'] } })
+  })
 })
+

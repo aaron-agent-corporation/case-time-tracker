@@ -97,3 +97,25 @@ export async function updateOffice(
   await writeJsonAtomic(file, next)
   return next
 }
+
+/**
+ * A timekeeper with no entries yet changes their name or initials. A name-only change updates their own
+ * record; new initials are added (the old record is left alone, since another install of the same person may
+ * still use it) and inherit reviewer rights. Initials held by someone else are refused.
+ */
+export async function changeTimekeeper(file: string, prev: Actor, next: Actor): Promise<OfficeSettings> {
+  const was = normActor(prev)
+  const who = normActor(next)
+  const office = await readStrict(file)
+  const isPrev = (t: Actor) => upper(t.initials) === was.initials && sameName(t.name, was.name)
+  const holder = office.timekeepers.find((t) => upper(t.initials) === who.initials)
+  if (holder && !isPrev(holder) && !sameName(holder.name, who.name)) throw new InitialsTakenError(who.initials, holder)
+  let timekeepers = office.timekeepers
+  if (who.initials === was.initials) timekeepers = timekeepers.map((t) => (isPrev(t) ? who : t))
+  else if (!holder) timekeepers = [...timekeepers, who]
+  const reviewer = (i: string) => office.reviewers.some((r) => upper(r) === i)
+  const reviewers = reviewer(was.initials) && !reviewer(who.initials) ? [...office.reviewers, who.initials] : office.reviewers
+  const next2: OfficeSettings = { ...office, timekeepers, reviewers }
+  await writeJsonAtomic(file, next2)
+  return next2
+}

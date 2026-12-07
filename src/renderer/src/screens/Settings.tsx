@@ -25,15 +25,73 @@ function Alert({ message }: { message: string | null }) {
 }
 
 function Profile({ state }: { state: AppState }) {
+  const p = state.profile
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState(p?.name ?? '')
+  const [initials, setInitials] = useState(p?.initials ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function save() {
+    setError(null)
+    setBusy(true)
+    try {
+      await window.api.setupProfile(name.trim(), initials.trim())
+      setEditing(false)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <section className="panel" aria-labelledby="settings-profile">
       <h2 id="settings-profile">Profile</h2>
-      {state.profile ? (
+      {p ? (
         <p>
-          <span>{state.profile.name}</span> (<span>{state.profile.initials}</span>)
+          <span>{p.name}</span> (<span>{p.initials}</span>)
         </p>
       ) : (
         <p className="muted">No profile.</p>
+      )}
+      {editing ? (
+        <>
+          <label>
+            Your name
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label>
+            Your initials
+            <input value={initials} maxLength={5} onChange={(e) => setInitials(e.target.value)} />
+          </label>
+          <Alert message={error} />
+          <div className="button-row">
+            <button className="primary" disabled={busy} onClick={() => void save()}>
+              Save
+            </button>
+            <button disabled={busy} onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="button-row">
+          <button
+            disabled={!state.canChangeProfile}
+            onClick={() => {
+              setName(p?.name ?? '')
+              setInitials(p?.initials ?? '')
+              setError(null)
+              setEditing(true)
+            }}
+          >
+            Change name or initials...
+          </button>
+          {!state.canChangeProfile && p && (
+            <span className="muted">Can't be changed after time has been recorded on this computer.</span>
+          )}
+        </div>
       )}
     </section>
   )
