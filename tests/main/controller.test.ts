@@ -696,6 +696,49 @@ describe('ledger rebuild', () => {
   })
 })
 
+describe('unreadable logs never produce a partial ledger (I2)', () => {
+  const readCells = async () => {
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(join(S, LEDGER_FILE))
+    const cells: string[] = []
+    wb.worksheets[0].eachRow((row) => (row.values as unknown[]).forEach((v) => v != null && cells.push(String(v))))
+    return cells
+  }
+  const bobLog = () => join(S, '.timeledger', 'log-BB-inst-b.json')
+
+  it('keeps the old ledger, warns naming the case, and rebuilds on the rescan after the log reads cleanly', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 3 * 60 * MIN, 30, 'First'))
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    // Bob's log is still syncing (truncated); Alice adds an entry.
+    await fs.writeFile(bobLog(), '{"version":1,"installId":"inst-b","records":[{"kind":"crea')
+    await ctl.addManual(S, span(T0 - 2 * 60 * MIN, 30, 'Second'))
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    let cells = await readCells()
+    expect(cells).toContain('First')
+    expect(cells).not.toContain('Second') // not overwritten with a ledger missing Bob's time
+    expect((await ctl.getState()).warnings.some((w) => w.includes('ledger') && w.includes('Smith'))).toBe(true)
+    // The sync finishes: Bob's log is complete (its mtime is older than the ledger, so the mtime rule alone wouldn't fire).
+    const bob = { name: 'Bob Brown', initials: 'BB' }
+    await fs.writeFile(bobLog(), JSON.stringify({ version: 1, installId: 'inst-b', owner: bob, records: [{
+      kind: 'create', entryId: 'b1', at: iso(T0 - 60 * MIN), by: bob, timekeeper: bob,
+      values: { start: iso(T0 - 90 * MIN), end: iso(T0 - 60 * MIN), description: 'Bob call' }
+    }] }))
+    const old = new Date((await fs.stat(join(S, LEDGER_FILE))).mtimeMs - MIN)
+    const logDir = join(S, '.timeledger')
+    for (const f of await fs.readdir(logDir)) await fs.utimes(join(logDir, f), old, old)
+    await ctl.refresh()
+    await ctl.settle()
+    cells = await readCells()
+    expect(cells).toEqual(expect.arrayContaining(['First', 'Second', 'Bob call']))
+    expect((await ctl.getState()).warnings.some((w) => w.includes('ledger') && w.includes('Smith'))).toBe(false)
+  })
+})
+
 describe('deleting the last entry (C1)', () => {
   it('rewrites the ledger with a 0.0 total and no rows once the case has no live entries', async () => {
     await setupReviewer()

@@ -117,6 +117,15 @@ describe('writeLedger', () => {
     expect(ws.rowCount).toBe(6) // header block, blank row, column header; no data rows and no subtotals
     expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger', LEDGER_FILE])
   })
+  it('returns incomplete and leaves the existing ledger alone when any log in the case is unreadable (I2)', async () => {
+    await seed()
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('written')
+    const before = await fs.readFile(join(dir, LEDGER_FILE))
+    await fs.writeFile(join(dir, '.timeledger', 'log-CC-ic.json'), '{"version":1,"installId":"ic","records":[{"kind":"crea')
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('incomplete')
+    expect(await fs.readFile(join(dir, LEDGER_FILE))).toEqual(before)
+    expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger', LEDGER_FILE])
+  })
   it('returns locked on EBUSY and leaves no temp file', async () => {
     await seed()
     vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))

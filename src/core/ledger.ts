@@ -56,8 +56,11 @@ export async function writeLedger(
   caseName: string,
   billing: BillingRule,
   generatedAt: Date
-): Promise<'written' | 'locked' | 'no-data'> {
-  const { files } = await readCaseLogs(caseDir)
+): Promise<'written' | 'locked' | 'no-data' | 'incomplete'> {
+  const { files, corrupt } = await readCaseLogs(caseDir)
+  // A log that can't be read (still syncing, damaged) would silently drop someone's time from the ledger:
+  // keep the existing ledger until every log reads cleanly.
+  if (corrupt.length > 0) return 'incomplete'
   // No log files at all: no time was ever recorded here. Once logs exist, a ledger is always written, even
   // when every entry has been deleted, so a deleted entry never lingers in an old ledger.
   if (files.length === 0) return 'no-data'

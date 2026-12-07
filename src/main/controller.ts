@@ -86,6 +86,8 @@ export class AppController implements Api {
   private today = new Map<string, { date: string; seconds: number[] }>()
   private lastUsedCache: Map<string, number> | null = null
   private ledgerWaiting = new Map<string, CaseRef>()
+  /** Cases whose ledger was not rewritten because a log couldn't be read; rebuilt once all logs read cleanly. */
+  private ledgerIncomplete = new Map<string, CaseRef>()
   private debounce = new Map<string, ReturnType<typeof setTimeout>>()
   private ledgerChains = new Map<string, Promise<void>>()
   private retryTimer: ReturnType<typeof setInterval> | null = null
@@ -254,7 +256,15 @@ export class AppController implements Api {
     }
     for (const { name, files } of this.corruptLogs.values()) {
       out.push(
-        `Some time records in "${name}" can't be read (${files.join(', ')}). Those entries are missing from that case's ledger until the file is repaired.`
+        `Some time records in "${name}" can't be read (${files.join(', ')}). They may still be syncing or the file may be damaged.`
+      )
+    }
+    if (this.ledgerIncomplete.size > 0) {
+      const names = displayNames(this.allCases())
+      const list = [...this.ledgerIncomplete.values()].map((c) => `"${names.get(c.key) ?? c.name}"`).join(', ')
+      out.push(
+        `The time ledger for ${list} was not updated because some of its time records can't be read. ` +
+          'It will be rebuilt automatically once they can.'
       )
     }
     return out
@@ -564,7 +574,8 @@ export class AppController implements Api {
       return false
     }
     const own = this.settings.profile ? logFileName(this.settings.profile) : null
-    const bad = (await readCaseLogs(c.key)).corrupt.filter((n) => n !== own)
+    const unreadable = (await readCaseLogs(c.key)).corrupt
+    const bad = unreadable.filter((n) => n !== own)
     if (bad.length) corrupt.set(c.key, { name: c.name, files: bad })
 
     let newestLog: number | null = null
@@ -576,6 +587,10 @@ export class AppController implements Api {
     let rebuilt = false
     if (shouldRebuildOnRescan(ledger ? ledger.mtimeMs : null, newestLog, this.d.now().getTime())) {
       await this.rebuildLedger(c)
+      rebuilt = true
+    }
+    if (!rebuilt && this.ledgerIncomplete.has(c.key) && unreadable.length === 0) {
+      await this.rebuildLedger(c) // every log reads cleanly again: repair the ledger left out of date
       rebuilt = true
     }
     const removed = await cleanConflictedCopies(c.key, this.d.trash)
@@ -617,6 +632,8 @@ export class AppController implements Api {
       this.log(`ledger for ${c.name} could not be written`, e)
       return
     }
+    if (result === 'incomplete') this.ledgerIncomplete.set(c.key, c)
+    else this.ledgerIncomplete.delete(c.key)
     if (result === 'locked') {
       this.ledgerWaiting.set(c.key, c)
       if (!this.retryTimer && !this.disposed) {
