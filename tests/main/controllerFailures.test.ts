@@ -97,6 +97,21 @@ describe('a finished span is never lost when saving it fails (I1)', () => {
     expect(await timerFile()).toMatchObject({ caseRef: { key: S } })
   })
 
+  it('switch: a failed save also leaves an open idle question open (the timer did not change)', async () => {
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(16 * 60)
+    clock += 10 * MIN
+    await ctl.idleTick(3)
+    expect((await ctl.getState()).timerPrompts.map((p) => p.type)).toEqual(['idle'])
+    io.failBackup = true
+    await expect(ctl.startTimer(A)).rejects.toThrow('disk full')
+    expect((await ctl.getState()).timerPrompts.map((p) => p.type)).toEqual(['idle'])
+    io.failBackup = false
+    await ctl.answerIdle('keep')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+  })
+
   it('idle stop-at-idle: a failed save leaves the timer running', async () => {
     await ctl.startTimer(S)
     clock += 20 * MIN

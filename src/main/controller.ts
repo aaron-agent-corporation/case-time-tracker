@@ -782,13 +782,7 @@ export class AppController implements Api {
       if (!c) throw new Error('That case folder is not available right now. Check that its drive or shared folder is connected.')
       if (this.timer.running?.caseRef.key === c.key) return // already running: no-op
       const now = this.d.now()
-      try {
-        await this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.start(c, now))
-      } finally {
-        this.clearIdle()
-        this.dismissTimerPrompts()
-        this.emitState()
-      }
+      await this.changeTimer(() => this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.start(c, now)))
     })
   }
 
@@ -796,11 +790,25 @@ export class AppController implements Api {
     return this.serial(async () => {
       this.assertNotAwaitingEndTime()
       const now = this.d.now()
-      await this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.stop(now))
-      this.clearIdle()
-      this.dismissTimerPrompts()
-      this.emitState()
+      await this.changeTimer(() => this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.stop(now)))
     })
+  }
+
+  /**
+   * Runs a start or stop. Open timer questions are about the timer that was running, so they are closed
+   * whenever it changed (even if a later step failed), and kept when a failure left it as it was.
+   */
+  private async changeTimer(op: () => Promise<void>): Promise<void> {
+    const before = this.timer.running
+    try {
+      await op()
+    } finally {
+      if (this.timer.running !== before) {
+        this.clearIdle()
+        this.dismissTimerPrompts()
+      }
+      this.emitState()
+    }
   }
 
   /** Stops the running timer at a user-given end time and saves the span. Must run inside `serial`. */
