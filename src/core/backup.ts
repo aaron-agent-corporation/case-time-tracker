@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { CaseRef, Profile } from './types'
 import type { LogRecord } from './changeLog'
 import { readCaseLogs } from './changeLog'
@@ -16,9 +17,8 @@ interface BackupFile {
   items: Item[]
 }
 
-/** A record is identified by (entryId, kind, at). */
-const sameRecord = (a: LogRecord, b: LogRecord) =>
-  a.entryId === b.entryId && a.kind === b.kind && a.at === b.at
+/** Records have seconds-precision timestamps, so identity is deep equality, not (entryId, kind, at). */
+const sameRecord = (a: LogRecord, b: LogRecord) => isDeepStrictEqual(a, b)
 
 export class LocalBackup {
   private queue: Promise<void> = Promise.resolve()

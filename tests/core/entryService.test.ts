@@ -7,6 +7,18 @@ import { LocalBackup } from '../../src/core/backup'
 import { appendRecords, logFileName, type LogRecord } from '../../src/core/changeLog'
 import type { CaseRef, OfficeSettings, Profile } from '../../src/core/types'
 
+const io = vi.hoisted(() => ({ failLogWrites: false }))
+vi.mock('../../src/core/jsonFile', async (orig) => {
+  const m = await orig<typeof import('../../src/core/jsonFile')>()
+  return {
+    ...m,
+    writeJsonAtomic: async (path: string, data: unknown) => {
+      if (io.failLogWrites && /log-AA-inst-a\.json$/.test(path)) throw Object.assign(new Error('boom'), { code: 'EIO' })
+      return m.writeJsonAtomic(path, data)
+    }
+  }
+})
+
 const A: Profile = { name: 'Alice Adams', initials: 'AA', installId: 'inst-a' }
 const B: Profile = { name: 'Bob Brown', initials: 'BB', installId: 'inst-b' }
 const R: Profile = { name: 'Rita Reviewer', initials: 'RR', installId: 'inst-r' }
@@ -39,7 +51,7 @@ async function setup(profile: Profile, caseExists = true) {
 const logPath = (p: Profile) => join(c?.key, '.timeledger', logFileName(p))
 const readLog = async (p: Profile) => JSON.parse(await fs.readFile(logPath(p), 'utf8')).records as LogRecord[]
 
-beforeEach(async () => { dir = await fs.mkdtemp(join(tmpdir(), 'es-')); tick = 0 })
+beforeEach(async () => { io.failLogWrites = false; dir = await fs.mkdtemp(join(tmpdir(), 'es-')); tick = 0 })
 afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
 describe('create', () => {
@@ -195,5 +207,93 @@ describe('list', () => {
     const r = await svc.list(c)
     expect(r.fromBackupOnly).toBe(false)
     expect(r.entries.map((e) => e.description).sort()).toEqual(['alice', 'bob'])
+  })
+})
+
+describe('corrupt own log', () => {
+  const corrupt = async (p: Profile) => fs.writeFile(logPath(p), '{broken', 'utf8')
+
+  it('list still shows this install\'s entries from the backup', async () => {
+    const { svc } = await setup(A)
+    await svc.create(c, vals('mine'))
+    await corrupt(A)
+    const r = await svc.list(c)
+    expect(r.fromBackupOnly).toBe(false)
+    expect(r.entries.map((e) => e.description)).toEqual(['mine'])
+  })
+
+  it('update recovers the log and appends the update', async () => {
+    const { svc, backup } = await setup(A)
+    const e = await svc.create(c, vals('v1'))
+    await corrupt(A)
+    await svc.update(c, e.id, vals('v2'))
+    expect((await readLog(A)).map((r) => r.kind)).toEqual(['create', 'update'])
+    expect(backup.pending()).toEqual([])
+    expect((await svc.list(c)).entries[0].description).toBe('v2')
+  })
+
+  it('remove recovers the log and appends the delete', async () => {
+    const { svc } = await setup(A)
+    const e = await svc.create(c, vals())
+    await corrupt(A)
+    await svc.remove(c, e.id)
+    expect((await readLog(A)).map((r) => r.kind)).toEqual(['create', 'delete'])
+    expect((await svc.list(c)).entries).toEqual([])
+  })
+
+  it('failed rebuild loses nothing; a later flush restores the full log', async () => {
+    const { svc, backup } = await setup(A)
+    const e1 = await svc.create(c, vals('one'))
+    await corrupt(A)
+    io.failLogWrites = true
+    const e2 = await svc.create(c, vals('two', '10:00', '11:00'))
+    expect(backup.pending()).toHaveLength(1)
+    expect((await svc.list(c)).entries.map((e) => e.id).sort()).toEqual([e1.id, e2.id].sort())
+    io.failLogWrites = false
+    expect(await svc.flushPending()).toBe(0)
+    expect((await readLog(A)).map((r) => r.entryId)).toEqual([e1.id, e2.id])
+  })
+})
+
+describe('concurrency', () => {
+  it('parallel creates all land in the case log exactly once', async () => {
+    const { svc, backup } = await setup(A)
+    const es = await Promise.all([1, 2, 3, 4, 5].map((i) => svc.create(c, vals('t' + i))))
+    const recs = await readLog(A)
+    expect(recs.map((r) => r.entryId).sort()).toEqual(es.map((e) => e.id).sort())
+    expect(backup.pending()).toEqual([])
+  })
+
+  it('a create overlapping flushPending neither drops nor duplicates records', async () => {
+    const { svc, backup } = await setup(A, false)
+    await svc.create(c, vals('offline1'))
+    await svc.create(c, vals('offline2'))
+    await fs.mkdir(c.key, { recursive: true })
+    const [, e3, e4, remaining] = await Promise.all([
+      svc.flushPending(), svc.create(c, vals('live1')), svc.create(c, vals('live2')), svc.flushPending()
+    ])
+    expect(remaining).toBe(0)
+    const recs = await readLog(A)
+    expect(recs).toHaveLength(4)
+    expect(new Set(recs.map((r) => r.entryId)).size).toBe(4)
+    expect(recs.map((r) => r.entryId)).toEqual(expect.arrayContaining([e3.id, e4.id]))
+    expect(backup.pending()).toEqual([])
+  })
+
+  it('two offline updates in the same second both survive and flush in order', async () => {
+    const { backup } = await setup(A, false)
+    const svc = new EntryService({
+      profile: A, backup, getOffice: () => office, onCaseChanged: onChanged,
+      now: () => new Date(Date.UTC(2026, 11, 6, 15, 0, 0, 100))
+    })
+    const e = await svc.create(c, vals('v0'))
+    await svc.update(c, e.id, vals('v1'))
+    await svc.update(c, e.id, vals('v2'))
+    expect(backup.pending()).toHaveLength(3)
+    await fs.mkdir(c.key, { recursive: true })
+    expect(await svc.flushPending()).toBe(0)
+    const recs = await readLog(A)
+    expect(recs.map((r) => (r.kind === 'delete' ? '' : r.kind === 'create' ? 'c' : r.values.description))).toEqual(['c', 'v1', 'v2'])
+    expect((await svc.list(c)).entries[0].description).toBe('v2')
   })
 })

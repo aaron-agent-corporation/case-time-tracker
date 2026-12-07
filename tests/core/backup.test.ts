@@ -50,6 +50,18 @@ describe('LocalBackup', () => {
     expect(b.recordsFor(c.key)).toHaveLength(1)
   })
 
+  it('keeps two same-second records that differ in values, and marks only the written one', async () => {
+    const c = caseRef('Smith')
+    const b = await LocalBackup.load(dir)
+    const u1 = { ...update('e1', '2026-12-06T11:00:00-05:00'), values: { ...vals, description: 'a' } }
+    const u2 = { ...update('e1', '2026-12-06T11:00:00-05:00'), values: { ...vals, description: 'b' } }
+    await b.add(c, u1)
+    await b.add(c, u2)
+    expect(b.recordsFor(c.key)).toEqual([u1, u2])
+    await b.markSynced(c.key, [u1])
+    expect(b.pending().map((p) => p.record)).toEqual([u2])
+  })
+
   it('relink moves records to the new key and name', async () => {
     const b = await LocalBackup.load(dir)
     await b.add(caseRef('Old'), create('e1'))

@@ -1,10 +1,12 @@
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { writeJsonAtomic } from './jsonFile'
 import type { CaseRef, Entry, EntryValues, OfficeSettings, Profile } from './types'
 import {
   appendRecords, entryHistory, logFileName, OwnLogCorruptError, readCaseLogs, resolveEntries,
-  type LogFiles, type LogRecord
+  type LogFile, type LogFiles, type LogRecord
 } from './changeLog'
 import { canEdit } from './permissions'
 import { validateValues } from './validate'
@@ -40,10 +42,19 @@ export interface EntryServiceDeps {
 }
 
 const isFsError = (e: unknown) => typeof (e as { code?: unknown })?.code === 'string'
-const sameRecord = (a: LogRecord, b: LogRecord) => a.entryId === b.entryId && a.kind === b.kind && a.at === b.at
+const sameRecord = (a: LogRecord, b: LogRecord) => isDeepStrictEqual(a, b)
 
 export class EntryService {
+  private chain: Promise<void> = Promise.resolve()
+
   constructor(private readonly d: EntryServiceDeps) {}
+
+  /** Service-wide queue: case-log writes and recovery never overlap. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn)
+    this.chain = run.then(() => undefined, () => undefined)
+    return run
+  }
 
   private get actor() {
     return { name: this.d.profile.name, initials: this.d.profile.initials }
@@ -79,16 +90,12 @@ export class EntryService {
 
   /** Writes every pending record to its case folder. Returns how many records remain pending. */
   async flushPending(): Promise<number> {
-    const byCase = new Map<string, { name: string; recs: LogRecord[] }>()
-    for (const p of this.d.backup.pending()) {
-      const g = byCase.get(p.caseKey) ?? { name: p.caseName, recs: [] }
-      g.recs.push(p.record)
-      byCase.set(p.caseKey, g)
-    }
-    for (const [key, g] of byCase) {
-      await this.write({ key, name: g.name, locationPath: dirname(key) }, g.recs)
-    }
-    return this.d.backup.pending().length
+    return this.locked(async () => {
+      const cases = new Map<string, string>()
+      for (const p of this.d.backup.pending()) cases.set(p.caseKey, p.caseName)
+      for (const [key, name] of cases) await this.writeCase({ key, name, locationPath: dirname(key) })
+      return this.d.backup.pending().length
+    })
   }
 
   private check(v: EntryValues): EntryValues {
@@ -107,7 +114,7 @@ export class EntryService {
   /** Backup first (time is never lost), then try the case folder. */
   private async commit(c: CaseRef, rec: LogRecord): Promise<void> {
     await this.d.backup.add(c, rec)
-    await this.write(c, [rec])
+    await this.locked(() => this.writeCase(c))
   }
 
   /** Folder must exist; a missing/moved case folder is never recreated. */
@@ -116,8 +123,13 @@ export class EntryService {
     if (!st.isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' })
   }
 
-  /** Returns true when written. Filesystem errors leave the records pending; other errors propagate. */
-  private async write(c: CaseRef, recs: LogRecord[]): Promise<boolean> {
+  /**
+   * Writes the case's still-pending records (original order). Must run inside `locked`.
+   * Filesystem errors leave the records pending; other errors propagate.
+   */
+  private async writeCase(c: CaseRef): Promise<void> {
+    const recs = this.d.backup.pending().filter((p) => p.caseKey === c.key).map((p) => p.record)
+    if (recs.length === 0) return
     try {
       await this.requireFolder(c)
       try {
@@ -128,20 +140,28 @@ export class EntryService {
         await this.recover(c, e.path)
       }
     } catch (e) {
-      if (isFsError(e)) return false
+      if (isFsError(e)) return
       throw e
     }
     this.d.onCaseChanged(c)
-    return true
   }
 
-  /** Move the corrupt own log aside and rebuild it from the local backup. */
+  /**
+   * Copy the corrupt own log aside, then atomically replace it with a log rebuilt from the backup.
+   * If the rebuild fails the corrupt file is still in place, so nothing is lost and the next write retries.
+   */
   private async recover(c: CaseRef, corruptPath: string): Promise<void> {
     const ts = this.d.now().toISOString().replace(/[:.]/g, '-')
     const aside = join(dirname(corruptPath), logFileName(this.d.profile).replace(/\.json$/, `.corrupt-${ts}.json`))
-    await fs.rename(corruptPath, aside)
+    await fs.copyFile(corruptPath, aside)
     const all = this.d.backup.recordsFor(c.key)
-    await appendRecords(c.key, this.d.profile, all)
+    const file: LogFile = {
+      version: 1,
+      installId: this.d.profile.installId,
+      owner: this.actor,
+      records: all
+    }
+    await writeJsonAtomic(corruptPath, file)
     await this.d.backup.markSynced(c.key, all)
   }
 
@@ -151,16 +171,19 @@ export class EntryService {
     const pending = this.d.backup.pending().filter((p) => p.caseKey === c.key).map((p) => p.record)
     let files: LogFiles
     let fromBackupOnly = false
+    let ownCorrupt = false
     try {
       await this.requireFolder(c)
-      files = (await readCaseLogs(c.key)).files
+      const r = await readCaseLogs(c.key)
+      files = r.files
+      ownCorrupt = r.corrupt.includes(logFileName(this.d.profile))
     } catch (e) {
       if (!isFsError(e)) throw e
       files = []
       fromBackupOnly = true
     }
     const mine = files.find((f) => f.installId === own)
-    const base = fromBackupOnly ? this.d.backup.recordsFor(c.key) : [...(mine?.records ?? [])]
+    const base = fromBackupOnly || ownCorrupt ? this.d.backup.recordsFor(c.key) : [...(mine?.records ?? [])]
     const merged = [...base]
     if (!fromBackupOnly) for (const r of pending) if (!merged.some((m) => sameRecord(m, r))) merged.push(r)
     return {
