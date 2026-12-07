@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import ExcelJS from 'exceljs'
 import { AppController } from '../../src/main/controller'
+import { watchPower, notificationFor } from '../../src/main/power'
+import { EventEmitter } from 'node:events'
 import { writeLedger, shouldRebuildOnRescan, LEDGER_FILE } from '../../src/core/ledger'
 import { findMovedCases } from '../../src/core/backup'
 import { EntryService } from '../../src/core/entryService'
@@ -653,6 +655,66 @@ describe('idle', () => {
     await ctl.answerIdle('keep')
     expect((await ctl.getState()).running).toMatchObject({ start: iso(T0) })
     expect((await ctl.listEntries(S)).entries).toEqual([])
+  })
+})
+
+describe('sleep and screen lock count as time away (I4)', () => {
+  async function asleep(minutes: number, events: [string, string] = ['suspend', 'resume']) {
+    const pm = new EventEmitter()
+    const shown: Prompt[] = []
+    const stop = watchPower(pm, ctl, (p) => shown.push(p), (e) => { throw e })
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    pm.emit(events[0])
+    clock += minutes * MIN
+    pm.emit(events[1])
+    await ctl.settle()
+    stop()
+    return shown
+  }
+
+  it('a lunch-long sleep raises the idle prompt from the moment the lid closed', async () => {
+    await setupReviewer()
+    const shown = await asleep(60)
+    const idle = { type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0 + 10 * MIN), idleMinutes: 60 }
+    expect(prompts).toEqual([idle])
+    expect(shown).toEqual([idle]) // the notification is for the prompt that was shown
+    await ctl.answerIdle('stop-at-idle')
+    expect((await ctl.listEntries(S)).entries).toMatchObject([{ start: iso(T0), end: iso(T0 + 10 * MIN) }])
+  })
+
+  it('screen lock and unlock work the same way', async () => {
+    await setupReviewer()
+    await asleep(30, ['lock-screen', 'unlock-screen'])
+    expect(prompts).toEqual([{ type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0 + 10 * MIN), idleMinutes: 30 }])
+  })
+
+  it('a short sleep (under the idle limit) asks nothing', async () => {
+    await setupReviewer()
+    await asleep(5)
+    expect(prompts).toEqual([])
+  })
+
+  it('a sleep past the long-running limit asks only for the end time (one dialog)', async () => {
+    await setupReviewer()
+    const shown = await asleep(200)
+    expect(prompts.map((p) => p.type)).toEqual(['ask-end-time'])
+    expect(shown.map((p) => p.type)).toEqual(['ask-end-time'])
+  })
+
+  it('the next idle poll after waking does not raise a second idle prompt', async () => {
+    await setupReviewer()
+    await asleep(60)
+    await ctl.idleTick(2)
+    expect(prompts.map((p) => p.type)).toEqual(['idle'])
+  })
+
+  it('notification text matches the prompt that is shown', () => {
+    expect(notificationFor({ type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0), idleMinutes: 60 }).title).toMatch(/away 60 min/i)
+    const ask = notificationFor({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) })
+    expect(ask.title).toMatch(/when did you stop working on Smith/i)
+    expect(ask.body).not.toMatch(/long time/i)
+    expect(notificationFor({ type: 'long-running', caseName: 'Smith', start: iso(T0) }).title).toMatch(/still working on Smith/i)
   })
 })
 

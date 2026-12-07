@@ -101,6 +101,8 @@ export class AppController implements Api {
   private idleSince: Date | null = null
   private pendingIdle: Date | null = null
   private longRunningPromptedFor: Iso | null = null
+  /** When the computer last went to sleep or locked its screen (cleared on wake). */
+  private suspendedAt: Date | null = null
   private disposed = false
 
   private constructor(
@@ -869,6 +871,46 @@ export class AppController implements Api {
       this.longRunningPromptedFor = r.lastConfirmedAt
       this.prompt({ type: 'long-running', caseName, start: r.start })
       return true
+    })
+  }
+
+  /** The computer is going to sleep or locking its screen. The earliest such moment counts. */
+  suspended(): void {
+    if (!this.suspendedAt) this.suspendedAt = this.d.now()
+  }
+
+  /**
+   * Back from sleep or an unlocked screen. Past the long-running limit it asks for the real end time (as
+   * after any wake); otherwise, when the time away reached the idle limit, it raises the idle prompt with the
+   * idle time starting when the computer went to sleep. Never both. Returns the prompt raised, if any.
+   */
+  wake(): Promise<Prompt | null> {
+    return this.serial(async () => {
+      const since = this.suspendedAt
+      this.suspendedAt = null
+      const r = this.timer.running
+      if (!r || this.awaitingEndTime) return null
+      const now = this.d.now()
+      const caseName = this.displayOf(r.caseRef)
+      let p: Prompt
+      if (needsLongRunningPrompt(r, now, this.settings.longRunningMinutes)) {
+        this.awaitingEndTime = true
+        this.clearIdle()
+        p = { type: 'ask-end-time', caseName, start: r.start }
+      } else {
+        if (!since || this.pendingIdle || now.getTime() - since.getTime() < this.settings.idleMinutes * 60_000) return null
+        this.idleSince = null
+        this.pendingIdle = since
+        p = {
+          type: 'idle',
+          caseName,
+          idleStartedAt: toLocalIso(since),
+          idleMinutes: Math.round((now.getTime() - since.getTime()) / 60_000)
+        }
+      }
+      this.prompt(p)
+      this.emitState()
+      return p
     })
   }
 
