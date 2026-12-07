@@ -8,7 +8,11 @@ import { isIso } from './validate'
 
 export type LogRecord =
   | { kind: 'create'; entryId: string; at: Iso; by: Actor; timekeeper: Actor; values: EntryValues }
-  | { kind: 'update'; entryId: string; at: Iso; by: Actor; values: EntryValues }
+  /**
+   * `initial`: the description typed when the timer stopped. It completes the entry's creation, so it doesn't
+   * mark the entry as edited; every other update that changes something does.
+   */
+  | { kind: 'update'; entryId: string; at: Iso; by: Actor; values: EntryValues; initial?: true }
   | { kind: 'delete'; entryId: string; at: Iso; by: Actor }
 
 export interface LogFile {
@@ -72,7 +76,7 @@ export function isLogRecord(r: unknown): r is LogRecord {
     case 'create':
       return isActor(r.timekeeper) && isValues(r.values)
     case 'update':
-      return isValues(r.values)
+      return isValues(r.values) && (r.initial === undefined || r.initial === true)
     case 'delete':
       return true
     default:
@@ -208,9 +212,8 @@ export function resolveEntries(files: LogFiles): Entry[] {
       }
       const timesMoved = !sameInstant(rec.values.start, e.start) || !sameInstant(rec.values.end, e.end)
       const changed = timesMoved || rec.values.description !== e.description
-      const byOther = rec.by.initials.toUpperCase() !== first.timekeeper.initials.toUpperCase()
       const edited =
-        timesMoved || (changed && byOther)
+        changed && !rec.initial
           ? { by: rec.by, at: rec.at, originalStart: first.values.start, originalEnd: first.values.end }
           : e.edited
       e = { ...e, ...rec.values, actualSeconds: actualSeconds(rec.values), updatedAt: rec.at, updatedBy: rec.by }

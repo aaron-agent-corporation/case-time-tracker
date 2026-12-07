@@ -377,6 +377,11 @@ describe('timer', () => {
     const [e] = (await ctl.listEntries(S)).entries
     expect(e).toMatchObject({ description: 'Drafted motion', start: iso(T0), end: iso(T0 + 5 * MIN) })
     expect(await ctl.history(S, e.id)).toHaveLength(2)
+    expect(e.edited).toBeUndefined() // the description typed on stopping is part of creating the entry
+    clock += 10 * MIN
+    await ctl.updateEntry(S, e.id, { start: e.start, end: e.end, description: 'Drafted and filed motion' })
+    const [after] = (await ctl.listEntries(S)).entries
+    expect(after.edited).toMatchObject({ by: { name: 'Alice Adams', initials: 'AA' }, at: iso(clock) })
   })
 
   it('spans under a minute are not saved and no prompt is shown', async () => {

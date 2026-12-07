@@ -118,10 +118,12 @@ export class EntryService {
     return resolveEntries([{ installId: this.d.profile.installId, records: [rec] }])[0]
   }
 
-  async update(c: CaseRef, id: string, v: EntryValues): Promise<void> {
+  /** `initial`: this is the description typed when the timer stopped, part of creating the entry. */
+  async update(c: CaseRef, id: string, v: EntryValues, opts: { initial?: boolean } = {}): Promise<void> {
     const values = this.check(v)
     await this.assertCanEdit(c, id)
-    await this.commit(c, { kind: 'update', entryId: id, at: toLocalIso(this.d.now()), by: this.actor, values })
+    const rec: LogRecord = { kind: 'update', entryId: id, at: toLocalIso(this.d.now()), by: this.actor, values }
+    await this.commit(c, opts.initial ? { ...rec, initial: true } : rec)
   }
 
   async remove(c: CaseRef, id: string): Promise<void> {

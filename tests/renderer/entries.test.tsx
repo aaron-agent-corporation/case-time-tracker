@@ -107,6 +107,23 @@ describe('CaseDetail', () => {
     expect(await screen.findByRole('dialog')).toHaveTextContent(/created/i)
   })
 
+  it('calls the description typed on stopping part of creating, and later changes edits', async () => {
+    const vals = (description: string) => ({ start: entries[0].start, end: entries[0].end, description })
+    const recs = [
+      { kind: 'create', entryId: 'mine', at: '2026-12-06T10:00:00-05:00', by: who, timekeeper: who, values: vals('') },
+      { kind: 'update', entryId: 'mine', at: '2026-12-06T10:00:09-05:00', by: who, values: vals('My work'), initial: true },
+      { kind: 'update', entryId: 'mine', at: '2026-12-06T11:00:00-05:00', by: who, values: vals('My reworded work') }
+    ]
+    installApi(makeState(), { listEntries: async () => ({ entries, fromBackupOnly: false }), history: vi.fn(async () => recs) })
+    render(<CaseDetail caseKey="/c" caseName="Adams" onBack={() => {}} />)
+    const mine = (await screen.findByText('My work')).closest('tr') as HTMLElement
+    await userEvent.click(within(mine).getByRole('button', { name: /history/i }))
+    const items = within(await screen.findByRole('dialog')).getAllByRole('listitem').map((li) => li.textContent)
+    expect(items[0]).toMatch(/Created by Ann Attorney/)
+    expect(items[1]).toMatch(/Described when the timer stopped by Ann Attorney/)
+    expect(items[2]).toMatch(/Edited by Ann Attorney/)
+  })
+
   it('notes entries shown from the local backup', async () => {
     installApi(makeState(), { listEntries: async () => ({ entries, fromBackupOnly: true }) })
     render(<CaseDetail caseKey="/c" caseName="Adams" onBack={() => {}} />)

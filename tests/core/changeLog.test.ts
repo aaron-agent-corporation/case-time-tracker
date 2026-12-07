@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
-  appendRecords, readCaseLogs, resolveEntries, entryHistory, logFileName, OwnLogCorruptError, hideFolder, type LogRecord
+  appendRecords, readCaseLogs, resolveEntries, entryHistory, isLogRecord, logFileName, OwnLogCorruptError, hideFolder, type LogRecord
 } from '../../src/core/changeLog'
 import type { Profile } from '../../src/core/types'
 
@@ -215,10 +215,22 @@ describe('an entry shows who edited it', () => {
   const c = create('2026-12-06T10:00:00-05:00')
   const upd = (by: typeof A, d: string, s = '09:00', e = '10:00', at = '2026-12-06T12:00:00-05:00'): LogRecord =>
     ({ kind: 'update', entryId: 'e1', at, by, values: vals(d, s, e) })
+  const described = (d: string): LogRecord => ({ ...upd(A, d, '09:00', '10:00', '2026-12-06T10:00:05-05:00'), initial: true } as LogRecord)
   const one = (...later: LogRecord[]) => resolveEntries([{ installId: 'inst-a', records: [c, ...later] }])[0]
 
-  it('is not marked edited when the timekeeper only adds or changes the description', () => {
-    expect(one(upd(A, 'Drafted motion')).edited).toBeUndefined()
+  it('is not marked edited by the description typed when the timer stopped (that is creating it)', () => {
+    const e = one(described('Drafted motion'))
+    expect(e.description).toBe('Drafted motion')
+    expect(e.edited).toBeUndefined()
+  })
+  it('is marked edited when the timekeeper rewords their own description later', () => {
+    expect(one(described('Drafted motion'), upd(A, 'Drafted and filed motion')).edited).toEqual({
+      by: A, at: '2026-12-06T12:00:00-05:00',
+      originalStart: '2026-12-06T09:00:00-05:00', originalEnd: '2026-12-06T10:00:00-05:00'
+    })
+  })
+  it('is marked edited when a description is added later through an edit', () => {
+    expect(one(upd(A, 'Added afterwards')).edited?.by).toEqual(A)
   })
   it('is not marked edited by an update that changes nothing', () => {
     expect(one(upd(B, 'orig')).edited).toBeUndefined()
@@ -235,12 +247,13 @@ describe('an entry shows who edited it', () => {
   it('is marked edited when the timekeeper changes their own times', () => {
     expect(one(upd(A, 'orig', '08:30', '10:00')).edited?.by).toEqual(A)
   })
-  it('keeps the last marked edit when a later change is only the timekeeper\'s description', () => {
+  it('names whoever made the latest edit', () => {
     const e = one(upd(B, 'orig', '09:00', '11:00'), upd(A, 'new words', '09:00', '11:00', '2026-12-06T13:00:00-05:00'))
-    expect(e.edited?.by).toEqual(B)
+    expect(e.edited).toMatchObject({ by: A, at: '2026-12-06T13:00:00-05:00' })
     expect(e.description).toBe('new words')
   })
-  it('matches the timekeeper by initials whatever their case', () => {
-    expect(one(upd({ ...A, initials: 'aa' }, 'Drafted motion')).edited).toBeUndefined()
+  it('a log record\'s initial flag must be true or absent', () => {
+    expect(isLogRecord(described('x'))).toBe(true)
+    expect(isLogRecord({ ...upd(A, 'x'), initial: 'yes' })).toBe(false)
   })
 })

@@ -22,8 +22,8 @@ export interface BillingRule {
 }
 
 /**
- * The latest change that marks an entry as edited: one that moved its times (by anyone), or any change made
- * by someone other than its timekeeper. The timekeeper filling in or rewording their own description isn't one.
+ * The latest change to an entry after it was created, by anyone. The description typed when its timer
+ * stopped is part of creating it, not an edit.
  */
 export interface EditMark {
   by: Actor

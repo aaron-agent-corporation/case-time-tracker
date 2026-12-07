@@ -1034,7 +1034,7 @@ export class AppController implements Api {
     const svc = this.requireEntries()
     const e = (await svc.list(c)).entries.find((x) => x.id === id)
     if (!e) throw new EntryNotFoundError(id)
-    await svc.update(c, id, { start: e.start, end: e.end, description })
+    await svc.update(c, id, { start: e.start, end: e.end, description }, { initial: true })
     await this.afterEntryChange(c)
   }
 

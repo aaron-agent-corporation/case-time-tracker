@@ -17,7 +17,7 @@ function stamp(iso: string): string {
 function describe(r: LogRecord): string {
   if (r.kind === 'delete') return `Deleted by ${r.by.name}`
   const v = r.values
-  const verb = r.kind === 'create' ? 'Created' : 'Changed'
+  const verb = r.kind === 'create' ? 'Created' : r.initial ? 'Described when the timer stopped' : 'Edited'
   const range = `${wallClock(v.start).time} to ${wallClock(v.end).time} on ${wallClock(v.start).date}`
   return `${verb} by ${r.by.name}: ${range}${v.description ? ` - "${v.description}"` : ''}`
 }
