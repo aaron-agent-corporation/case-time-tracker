@@ -16,12 +16,12 @@ import { LocalBackup, findMovedCases } from '../core/backup'
 import { EntryService, EntryNotFoundError, NotAllowedError, ValidationError } from '../core/entryService'
 import { logFileName, readCaseLogs, type LogRecord } from '../core/changeLog'
 import { LEDGER_FILE, cleanConflictedCopies, shouldRebuildOnRescan, writeLedger } from '../core/ledger'
-import { TimerStore, idleOutcome, needsLongRunningPrompt, type IdleChoice, type Span } from '../core/timer'
+import { TimerStore, idleOutcome, needsLongRunningPrompt, type IdleChoice, type Running, type Span } from '../core/timer'
 import { exportMyTime as writeMyTimeXlsx, queryMyTime, type MyTimeQuery, type MyTimeResult } from '../core/myTime'
 import { canEdit } from '../core/permissions'
 import { billedMinutes } from '../core/rounding'
 import { toLocalIso, wallClock } from '../core/time'
-import type { Api, AppState, CaseRow, LocalPrefs, Prompt } from '../shared/api'
+import type { Api, AppState, CaseRow, LocalPrefs, Prompt, TimerPrompt } from '../shared/api'
 
 export interface ControllerDeps {
   userDataDir: string
@@ -100,6 +100,8 @@ export class AppController implements Api {
   private awaitingEndTime = false
   private idleSince: Date | null = null
   private pendingIdle: Date | null = null
+  /** The idle question shown for `pendingIdle` (kept so the state can show it again after a reload). */
+  private idlePrompt: Extract<Prompt, { type: 'idle' }> | null = null
   private longRunningPromptedFor: Iso | null = null
   /** When the computer last went to sleep or locked its screen (cleared on wake). */
   private suspendedAt: Date | null = null
@@ -239,9 +241,24 @@ export class AppController implements Api {
       pendingCount: this.backup.pending().length,
       ledgerWaiting: [...this.ledgerWaiting.values()].map((c) => names.get(c.key) ?? c.name),
       warnings: this.warnings(),
+      timerPrompts: this.timerPrompts(),
       locations: s.locations.map((l) => l.path),
       prefs: { longRunningMinutes: s.longRunningMinutes, idleMinutes: s.idleMinutes, launchAtLogin: s.launchAtLogin }
     }
+  }
+
+  /** Open timer questions: ask-end-time alone (it supersedes the others), else long-running and idle. */
+  private timerPrompts(): TimerPrompt[] {
+    const r = this.timer.running
+    if (!r) return []
+    const caseName = this.displayOf(r.caseRef)
+    if (this.awaitingEndTime) return [{ type: 'ask-end-time', caseName, start: r.start }]
+    const out: TimerPrompt[] = []
+    if (this.longRunningPromptedFor !== null && this.longRunningPromptedFor === r.lastConfirmedAt) {
+      out.push({ type: 'long-running', caseName, start: r.start })
+    }
+    if (this.pendingIdle && this.idlePrompt) out.push(this.idlePrompt)
+    return out
   }
 
   private warnings(): string[] {
@@ -687,6 +704,20 @@ export class AppController implements Api {
   private clearIdle(): void {
     this.idleSince = null
     this.pendingIdle = null
+    this.idlePrompt = null
+  }
+
+  /** Opens the idle question for time away since `since`. */
+  private raiseIdle(r: Running, since: Date, now: Date): Prompt {
+    this.idleSince = null
+    this.pendingIdle = since
+    this.idlePrompt = {
+      type: 'idle',
+      caseName: this.displayOf(r.caseRef),
+      idleStartedAt: toLocalIso(since),
+      idleMinutes: Math.round((now.getTime() - since.getTime()) / 60_000)
+    }
+    return this.idlePrompt
   }
 
   /**
@@ -779,31 +810,37 @@ export class AppController implements Api {
   /** Acts only while the long-running prompt it answers is still open for the running timer; otherwise a no-op. */
   answerLongRunning(a: 'still-working' | { endAt: Iso }): Promise<void> {
     return this.serial(async () => {
-      const r = this.timer.running
-      if (!r || this.longRunningPromptedFor === null || this.longRunningPromptedFor !== r.lastConfirmedAt) return
-      if (a === 'still-working') {
-        await this.timer.confirm(this.d.now())
-        this.dismissTimerPrompts()
-        this.emitState()
-        return
+      try {
+        const r = this.timer.running
+        if (!r || this.longRunningPromptedFor === null || this.longRunningPromptedFor !== r.lastConfirmedAt) return
+        if (a === 'still-working') {
+          await this.timer.confirm(this.d.now())
+          this.dismissTimerPrompts()
+          return
+        }
+        await this.stopAt(a.endAt)
+      } finally {
+        this.emitState() // the window shows open questions from the state, so it learns this one is closed
       }
-      await this.stopAt(a.endAt)
     })
   }
 
   /** Acts only while an ask-end-time prompt is pending; otherwise a no-op. */
   answerEndTime(endAt: Iso | 'discard'): Promise<void> {
     return this.serial(async () => {
-      if (!this.awaitingEndTime) return
-      if (!this.timer.running) {
+      try {
+        if (!this.awaitingEndTime) return
+        if (!this.timer.running) {
+          this.dismissTimerPrompts()
+          return
+        }
+        if (endAt !== 'discard') return await this.stopAt(endAt)
+        await this.timer.stop(this.d.now())
         this.dismissTimerPrompts()
-        return
+        this.clearIdle()
+      } finally {
+        this.emitState()
       }
-      if (endAt !== 'discard') return this.stopAt(endAt)
-      await this.timer.stop(this.d.now())
-      this.dismissTimerPrompts()
-      this.clearIdle()
-      this.emitState()
     })
   }
 
@@ -811,20 +848,28 @@ export class AppController implements Api {
     return this.serial(async () => {
       const r = this.timer.running
       const since = this.pendingIdle
+      const shown = this.idlePrompt
       this.clearIdle()
-      if (!r || !since || this.awaitingEndTime) return
-      const now = this.d.now()
-      const out = idleOutcome(r, since, now, choice)
       try {
-        await this.saveSpanThen(out.save, async () => {
-          if (!out.keepRunning) await this.timer.stop(now)
-          else if (out.restartAt) await this.timer.restartFrom(out.restartAt)
-        })
-      } catch (e) {
-        if (this.timer.running) this.pendingIdle = since // not answered: the question stays open
-        throw e
+        if (!r || !since || this.awaitingEndTime) return
+        const now = this.d.now()
+        const out = idleOutcome(r, since, now, choice)
+        try {
+          await this.saveSpanThen(out.save, async () => {
+            if (!out.keepRunning) await this.timer.stop(now)
+            else if (out.restartAt) await this.timer.restartFrom(out.restartAt)
+          })
+        } catch (e) {
+          if (this.timer.running) {
+            // Not answered: the question stays open.
+            this.pendingIdle = since
+            this.idlePrompt = shown
+          }
+          throw e
+        }
+      } finally {
+        this.emitState()
       }
-      this.emitState()
     })
   }
 
@@ -847,13 +892,8 @@ export class AppController implements Api {
       const since = this.idleSince
       this.idleSince = null
       if (!since || this.pendingIdle) return
-      this.pendingIdle = since
-      this.prompt({
-        type: 'idle',
-        caseName: this.displayOf(r.caseRef),
-        idleStartedAt: toLocalIso(since),
-        idleMinutes: Math.round((now.getTime() - since.getTime()) / 60_000)
-      })
+      this.prompt(this.raiseIdle(r, since, now))
+      this.emitState()
     })
   }
 
@@ -871,11 +911,13 @@ export class AppController implements Api {
         this.awaitingEndTime = true
         this.clearIdle() // the end-time question supersedes any open idle prompt
         this.prompt({ type: 'ask-end-time', caseName, start: r.start })
+        this.emitState()
         return true
       }
       if (this.longRunningPromptedFor === r.lastConfirmedAt) return false
       this.longRunningPromptedFor = r.lastConfirmedAt
       this.prompt({ type: 'long-running', caseName, start: r.start })
+      this.emitState()
       return true
     })
   }
@@ -905,14 +947,7 @@ export class AppController implements Api {
         p = { type: 'ask-end-time', caseName, start: r.start }
       } else {
         if (!since || this.pendingIdle || now.getTime() - since.getTime() < this.settings.idleMinutes * 60_000) return null
-        this.idleSince = null
-        this.pendingIdle = since
-        p = {
-          type: 'idle',
-          caseName,
-          idleStartedAt: toLocalIso(since),
-          idleMinutes: Math.round((now.getTime() - since.getTime()) / 60_000)
-        }
+        p = this.raiseIdle(r, since, now)
       }
       this.prompt(p)
       this.emitState()

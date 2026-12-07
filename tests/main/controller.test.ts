@@ -11,7 +11,7 @@ import { findMovedCases } from '../../src/core/backup'
 import { EntryService } from '../../src/core/entryService'
 import { OFFICE_FILE, createOffice } from '../../src/core/office'
 import { toLocalIso } from '../../src/core/time'
-import type { Prompt } from '../../src/shared/api'
+import type { AppState, Prompt } from '../../src/shared/api'
 
 vi.mock('../../src/core/ledger', async (orig) => {
   const m = await orig<typeof import('../../src/core/ledger')>()
@@ -655,6 +655,58 @@ describe('idle', () => {
     await ctl.answerIdle('keep')
     expect((await ctl.getState()).running).toMatchObject({ start: iso(T0) })
     expect((await ctl.listEntries(S)).entries).toEqual([])
+  })
+})
+
+describe('open timer questions are part of the state, so a reload never loses them (I6)', () => {
+  it('a forgotten timer at startup: ask-end-time is in the state until answered, then start works again', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 4 * 60 * MIN
+    ctl = await boot()
+    // A renderer that loads (or reloads) after the prompt event still sees the question.
+    expect((await ctl.getState()).timerPrompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) }])
+    const pushed: AppState[] = []
+    ctl.onState((s) => pushed.push(s))
+    await ctl.answerEndTime('discard')
+    expect(pushed.at(-1)?.timerPrompts).toEqual([])
+    expect((await ctl.getState()).timerPrompts).toEqual([])
+    await ctl.startTimer(A)
+    expect((await ctl.getState()).running?.caseRef.key).toBe(A)
+  })
+
+  it('long-running and idle questions are pushed with the state and cleared when answered', async () => {
+    await setupReviewer()
+    const pushed: AppState[] = []
+    ctl.onState((s) => pushed.push(s))
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(16 * 60)
+    clock += 10 * MIN
+    await ctl.idleTick(3)
+    const idle = { type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0 + 4 * MIN), idleMinutes: 26 }
+    expect(pushed.at(-1)?.timerPrompts).toEqual([idle])
+    clock += 160 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    expect(pushed.at(-1)?.timerPrompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0) }, { ...idle }])
+    await ctl.answerLongRunning('still-working')
+    expect(pushed.at(-1)?.timerPrompts).toEqual([idle])
+    await ctl.answerIdle('keep')
+    expect(pushed.at(-1)?.timerPrompts).toEqual([])
+  })
+
+  it('a stale answer (nothing open) still pushes the current state', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    const pushed: AppState[] = []
+    ctl.onState((s) => pushed.push(s))
+    await ctl.answerIdle('keep')
+    await ctl.answerEndTime('discard')
+    await ctl.answerLongRunning('still-working')
+    expect(pushed).toHaveLength(3)
+    expect(pushed.every((s) => s.timerPrompts.length === 0)).toBe(true)
   })
 })
 

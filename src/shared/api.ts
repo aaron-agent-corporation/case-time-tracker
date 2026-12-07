@@ -36,6 +36,11 @@ export interface AppState {
   pendingCount: number
   ledgerWaiting: string[] /* case names */
   warnings: string[]
+  /**
+   * Timer questions still waiting for an answer, first to show first. Part of the state (not only a one-off
+   * event) so a window reload or a renderer crash never loses one; an answered question drops out.
+   */
+  timerPrompts: TimerPrompt[]
   /** Configured case locations (also those with no subfolders). Addition to the plan's interface. */
   locations: string[]
   /** Current local timer prefs for the Settings screen. Addition to the plan's interface. */
@@ -47,6 +52,9 @@ export type Prompt =
   | { type: 'long-running'; caseName: string; start: Iso }
   | { type: 'idle'; caseName: string; idleStartedAt: Iso; idleMinutes: number }
   | { type: 'ask-end-time'; caseName: string; start: Iso }
+
+/** The questions about a running timer, shown in the main window. */
+export type TimerPrompt = Exclude<Prompt, { type: 'describe' }>
 
 export interface Api {
   getState(): Promise<AppState>

@@ -1,10 +1,11 @@
-import { app, dialog, shell, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
+import { app, dialog, Menu, shell, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
 import { join } from 'node:path'
 import { AppController } from './controller'
 import { registerIpc } from './ipc'
 import { AppTray } from './tray'
 import { startMonitors } from './monitors'
-import { getMainWindow, broadcast, sendToMain, sendToPrompt, setQuitting, showMainWindow } from './windows'
+import { getMainWindow, broadcast, sendToPrompt, setQuitting, showMainWindow } from './windows'
+import { menuTemplate } from './menu'
 import { OFFICE_FILE } from '../core/office'
 import { IPC } from '../shared/api'
 
@@ -29,6 +30,7 @@ async function main(): Promise<void> {
   // The app lives in the tray: closing the window doesn't quit.
   app.on('window-all-closed', () => undefined)
   await app.whenReady()
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, app.isPackaged)))
 
   const ctl = await AppController.create({
     userDataDir: app.getPath('userData'),
@@ -56,12 +58,10 @@ async function main(): Promise<void> {
   registerIpc(ctl)
   ctl.onState((s) => broadcast(IPC.state, s))
   ctl.onPrompt((p) => {
-    if (p.type === 'describe') {
-      sendToPrompt(IPC.prompt, p)
-    } else {
-      showMainWindow()
-      sendToMain(IPC.prompt, p)
-    }
+    // Timer questions (long-running, idle, ask-end-time) travel in the state, so a reload never loses them;
+    // here the main window is just brought forward to show them.
+    if (p.type === 'describe') sendToPrompt(IPC.prompt, p)
+    else showMainWindow()
   })
 
   showMainWindow()

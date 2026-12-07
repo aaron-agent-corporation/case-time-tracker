@@ -1,25 +1,34 @@
-import { BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { IPC } from '../shared/api'
+import { Outbox } from './outbox'
 
 let mainWin: BrowserWindow | null = null
 let promptWin: BrowserWindow | null = null
 let quitting = false
 
-/** Messages for a window are held until its page has loaded (the preload buffers them for late subscribers). */
-const outbox = new WeakMap<BrowserWindow, { ready: boolean; queue: [string, unknown][] }>()
+/** Messages for a window are held while its page is loading (first load, reload, or after a renderer crash). */
+const outbox = new WeakMap<BrowserWindow, Outbox>()
 
 export function setQuitting(): void {
   quitting = true
 }
 
 function load(win: BrowserWindow, hash: string): void {
-  outbox.set(win, { ready: false, queue: [] })
-  win.webContents.on('did-finish-load', () => {
-    const box = outbox.get(win)
-    if (!box) return
-    box.ready = true
-    for (const [channel, payload] of box.queue.splice(0)) win.webContents.send(channel, payload)
+  const box = new Outbox((channel, payload) => {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+  }, IPC.state)
+  outbox.set(win, box)
+  win.webContents.on('did-start-loading', () => box.loading())
+  win.webContents.on('did-finish-load', () => box.loaded())
+  let lastCrash = 0
+  win.webContents.on('render-process-gone', (_e, details) => {
+    box.crashed()
+    if (win.isDestroyed() || details.reason === 'clean-exit') return
+    // Reload once (the reloaded page fetches the current state itself); don't loop on a page that keeps crashing.
+    const now = Date.now()
+    if (now - lastCrash > 10_000) win.webContents.reload()
+    lastCrash = now
   })
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) void win.loadURL(hash ? `${devUrl}#${hash}` : devUrl)
@@ -29,20 +38,16 @@ function load(win: BrowserWindow, hash: string): void {
 function send(win: BrowserWindow | null, channel: string, payload: unknown): void {
   if (!win || win.isDestroyed()) return
   const box = outbox.get(win)
-  if (box && !box.ready) {
-    // Only the latest state matters; prompts are all kept.
-    if (channel === IPC.state) box.queue = box.queue.filter(([c]) => c !== IPC.state)
-    box.queue.push([channel, payload])
-  } else {
-    win.webContents.send(channel, payload)
-  }
+  if (box) box.post(channel, payload)
+  else win.webContents.send(channel, payload)
 }
 
 const webPreferences = () => ({
   preload: join(__dirname, '../preload/index.js'),
   contextIsolation: true,
   nodeIntegration: false,
-  sandbox: true
+  sandbox: true,
+  devTools: !app.isPackaged
 })
 
 export function getMainWindow(): BrowserWindow | null {
@@ -53,7 +58,14 @@ export function getMainWindow(): BrowserWindow | null {
 export function showMainWindow(): BrowserWindow {
   let win = getMainWindow()
   if (!win) {
-    win = new BrowserWindow({ width: 1000, height: 720, title: 'Case Time Tracker', show: false, webPreferences: webPreferences() })
+    win = new BrowserWindow({
+      width: 1000,
+      height: 720,
+      title: 'Case Time Tracker',
+      show: false,
+      autoHideMenuBar: true, // Windows: the File/Edit bar shows on Alt; its shortcuts always work
+      webPreferences: webPreferences()
+    })
     win.on('close', (e) => {
       if (!quitting) {
         e.preventDefault()
@@ -100,10 +112,6 @@ export function showPromptWindow(): BrowserWindow {
   promptWin = win
   load(win, '/prompt')
   return win
-}
-
-export function sendToMain(channel: string, payload: unknown): void {
-  send(getMainWindow(), channel, payload)
 }
 
 export function sendToPrompt(channel: string, payload: unknown): void {

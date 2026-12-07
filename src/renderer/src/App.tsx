@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Prompt } from '../../shared/api'
+import type { TimerPrompt } from '../../shared/api'
 import { useAppState } from './useAppState'
 import { Setup } from './screens/Setup'
 import { CaseList } from './screens/CaseList'
@@ -9,7 +9,6 @@ import { MyTime } from './screens/MyTime'
 import { Prompt as DescribePrompt } from './screens/Prompt'
 import { PromptDialog } from './components/PromptDialogs'
 
-type MainPrompt = Exclude<Prompt, { type: 'describe' }>
 type View = { name: 'list' } | { name: 'case'; key: string } | { name: 'settings' } | { name: 'mytime' }
 
 function useHash(): string {
@@ -31,15 +30,6 @@ function MainWindow() {
   const { state, error } = useAppState()
   const [view, setView] = useState<View>({ name: 'list' })
   const [dismissed, setDismissed] = useState<Set<string>>(new Set())
-  const [prompts, setPrompts] = useState<MainPrompt[]>([])
-
-  useEffect(
-    () =>
-      window.api.onPrompt((p) => {
-        if (p.type !== 'describe') setPrompts((q) => [...q, p])
-      }),
-    []
-  )
 
   if (error) return <p role="alert" className="error">{error}</p>
   if (!state) return <p className="muted">Loading...</p>
@@ -76,7 +66,15 @@ function MainWindow() {
           onMyTime={() => setView({ name: 'mytime' })}
         />
       )}
-      {prompts[0] && <PromptDialog prompt={prompts[0]} onDone={() => setPrompts((q) => q.slice(1))} />}
+      {/* Open timer questions come from the state, so a reload shows them again; answering one drops it. */}
+      {state.timerPrompts[0] && (
+        <PromptDialog key={promptKey(state.timerPrompts[0])} prompt={state.timerPrompts[0]} onDone={() => undefined} />
+      )}
     </>
   )
+}
+
+/** Identifies one question, so a new question gets a fresh dialog (no leftover input or error). */
+function promptKey(p: TimerPrompt): string {
+  return p.type === 'idle' ? `idle:${p.idleStartedAt}` : `${p.type}:${p.start}`
 }

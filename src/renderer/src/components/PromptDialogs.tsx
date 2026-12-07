@@ -1,12 +1,10 @@
 import { useState } from 'react'
-import type { IdleChoice, Prompt } from '../../../shared/api'
+import type { IdleChoice, TimerPrompt } from '../../../shared/api'
 import { errorMessage, partsToIso, toParts, type DateTimeParts } from '../dateTime'
 import { DateTimeFields } from './DateTimeFields'
 
-type MainPrompt = Exclude<Prompt, { type: 'describe' }>
-
 interface Props {
-  prompt: MainPrompt
+  prompt: TimerPrompt
   onDone: () => void
 }
 

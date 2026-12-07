@@ -21,6 +21,7 @@ export function makeState(over: Partial<AppState> = {}): AppState {
     pendingCount: 0,
     ledgerWaiting: [],
     warnings: [],
+    timerPrompts: [],
     locations: ['/cases'],
     prefs: { longRunningMinutes: 180, idleMinutes: 15, launchAtLogin: false },
     ...over
