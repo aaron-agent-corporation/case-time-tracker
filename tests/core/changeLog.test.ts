@@ -80,6 +80,57 @@ describe('readCaseLogs', () => {
   })
 })
 
+describe('malformed records make the whole file count as unreadable (M1)', () => {
+  const good = create('2026-12-06T10:00:00-05:00')
+  const bad: [string, unknown][] = [
+    ['a record missing values', { kind: 'create', entryId: 'e9', at: good.at, by: A, timekeeper: A }],
+    ['an unparsable at', { ...good, entryId: 'e9', at: 'yesterday' }],
+    ['an at with no time', { ...good, entryId: 'e9', at: '2026-12-06' }],
+    ['a create with no timekeeper', { kind: 'create', entryId: 'e9', at: good.at, by: A, values: vals('x') }],
+    ['a by that is not a person', { ...good, entryId: 'e9', by: 'AA' }],
+    ['an unknown kind', { ...good, entryId: 'e9', kind: 'rename' }],
+    ['a missing entryId', { ...good, entryId: undefined }],
+    ['an update with an unparsable end', { kind: 'update', entryId: 'e1', at: good.at, by: A, values: { ...vals('x'), end: 'soon' } }],
+    ['values with a non-text description', { ...good, entryId: 'e9', values: { ...vals('x'), description: 42 } }],
+    ['a null record', null]
+  ]
+  for (const [what, rec] of bad) {
+    it(`${what}`, async () => {
+      const td = join(dir, '.timeledger')
+      await fs.mkdir(td)
+      const file = { version: 1, installId: 'inst-b', owner: B, records: [good, rec] }
+      await fs.writeFile(join(td, 'log-BB-inst-b.json'), JSON.stringify(file))
+      const r = await readCaseLogs(dir)
+      expect(r.corrupt).toEqual(['log-BB-inst-b.json'])
+      expect(r.files).toEqual([])
+      expect(() => resolveEntries(r.files)).not.toThrow()
+    })
+  }
+
+  it('an own log with a malformed record is treated as corrupt (never appended to)', async () => {
+    const td = join(dir, '.timeledger')
+    await fs.mkdir(td)
+    const p = join(td, logFileName(A))
+    const text = JSON.stringify({ version: 1, installId: 'inst-a', owner: A, records: [{ kind: 'create', entryId: 'x', at: 'bad' }] })
+    await fs.writeFile(p, text)
+    await expect(appendRecords(dir, A, [good])).rejects.toBeInstanceOf(OwnLogCorruptError)
+    expect(await fs.readFile(p, 'utf8')).toBe(text)
+  })
+
+  it('accepts UTC and offset times, with or without seconds and milliseconds', async () => {
+    const td = join(dir, '.timeledger')
+    await fs.mkdir(td)
+    const recs = [
+      create('2026-12-06T15:00:00.123Z', 'u1'),
+      { ...create('2026-12-06T10:00-05:00', 'u2'), values: { start: '2026-12-06T09:00-05:00', end: '2026-12-06T10:00:00.5-05:00', description: '' } }
+    ]
+    await fs.writeFile(join(td, 'log-AA-inst-a.json'), JSON.stringify({ version: 1, installId: 'inst-a', owner: A, records: recs }))
+    const r = await readCaseLogs(dir)
+    expect(r.corrupt).toEqual([])
+    expect(resolveEntries(r.files)).toHaveLength(2)
+  })
+})
+
 describe('resolveEntries', () => {
   it('applies a reviewer update from another file', () => {
     const upd: LogRecord = { kind: 'update', entryId: 'e1', at: '2026-12-06T12:00:00-05:00', by: B, values: vals('fixed', '09:00', '11:00') }

@@ -59,10 +59,37 @@ export async function ensureLogDir(caseDir: string, opts: HideOptions = {}): Pro
   return dir
 }
 
-/** A log file's content if it has the expected shape, else null (treated as corrupt). */
+/** A date and time with an explicit offset (or Z), as the app writes them, that also parses. */
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
+const isIso = (v: unknown): v is Iso => typeof v === 'string' && ISO_RE.test(v) && !Number.isNaN(Date.parse(v))
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isActor = (v: unknown): v is Actor => isObject(v) && typeof v.name === 'string' && typeof v.initials === 'string'
+const isValues = (v: unknown): v is EntryValues =>
+  isObject(v) && isIso(v.start) && isIso(v.end) && typeof v.description === 'string'
+
+/** True when `r` is a well-formed change record (anything else would break resolving the case's entries). */
+export function isLogRecord(r: unknown): r is LogRecord {
+  if (!isObject(r) || typeof r.entryId !== 'string' || r.entryId === '' || !isIso(r.at) || !isActor(r.by)) return false
+  switch (r.kind) {
+    case 'create':
+      return isActor(r.timekeeper) && isValues(r.values)
+    case 'update':
+      return isValues(r.values)
+    case 'delete':
+      return true
+    default:
+      return false
+  }
+}
+
+/**
+ * A log file's content if it has the expected shape and every record is well formed, else null. A file with
+ * any malformed record is treated as corrupt as a whole, like one that doesn't parse.
+ */
 export function parseLogFile(v: unknown): LogFile | null {
   const f = v as LogFile
-  if (!f || typeof f !== 'object' || typeof f.installId !== 'string' || !Array.isArray(f.records)) return null
+  if (!isObject(f) || typeof f.installId !== 'string' || !Array.isArray(f.records)) return null
+  if (!f.records.every(isLogRecord)) return null
   return f
 }
 
