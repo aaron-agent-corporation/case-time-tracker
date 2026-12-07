@@ -71,6 +71,26 @@ export class TimerStore {
     return span
   }
 
+  /**
+   * The span the running timer would save if it stopped at `end` (null when under a minute or not running).
+   * Changes nothing: callers save the span first and only then stop or restart the timer, so a failed save
+   * never loses it.
+   */
+  spanUntil(end: Date): Span | null {
+    const prev = this.state
+    if (!prev) return null
+    if (end.getTime() < Date.parse(prev.start)) throw new Error('Cannot stop the timer before it started')
+    return spanIfLongEnough(prev.caseRef, prev.start, end)
+  }
+
+  /**
+   * Forget the running timer in memory only. Used when its span was already saved but recording the stop on
+   * disk failed, so the same span can't be saved twice in this session.
+   */
+  forget(): void {
+    this.state = null
+  }
+
   async stop(end: Date): Promise<Span | null> {
     const prev = this.state
     if (!prev) return null

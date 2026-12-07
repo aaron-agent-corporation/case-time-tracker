@@ -5,7 +5,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { Actor, BillingRule, CaseRef, EntryValues, Iso, OfficeSettings, Profile } from '../core/types'
+import type { Actor, BillingRule, CaseRef, Entry, EntryValues, Iso, OfficeSettings, Profile } from '../core/types'
 import { loadLocalSettings, newProfile, saveLocalSettings, type LocalSettings } from '../core/localSettings'
 import {
   DEFAULT_BILLING, OFFICE_FILE, InitialsTakenError, changeTimekeeper, createOffice, findOfficeFile, joinOffice,
@@ -665,17 +665,38 @@ export class AppController implements Api {
     this.pendingIdle = null
   }
 
-  /** Saves a finished timer span as an entry and asks for its description. */
-  private async saveSpan(span: Span): Promise<void> {
-    const e = await this.requireEntries().create(span.caseRef, { start: span.start, end: span.end, description: '' })
-    await this.afterEntryChange(span.caseRef)
-    this.prompt({
-      type: 'describe',
-      caseKey: span.caseRef.key,
-      entryId: e.id,
-      caseName: this.displayOf(span.caseRef),
-      actualSeconds: e.actualSeconds
-    })
+  /**
+   * Saves a finished timer span (if any) as an entry, then applies `change` to the running timer. The span is
+   * saved first: if that fails the timer is left exactly as it was and the error is passed on, so no time is
+   * lost. If the span was saved but `change` fails, the timer is forgotten in memory (so the span can't be
+   * saved twice) and an error says the time was saved. Asks for the description of a saved span.
+   */
+  private async saveSpanThen(span: Span | null, change: () => Promise<unknown>): Promise<void> {
+    const saved = span ? await this.saveSpanEntry(span) : null
+    let failure: Error | null = null
+    try {
+      await change()
+    } catch (e) {
+      if (!saved) throw e
+      this.timer.forget()
+      this.log('saving the timer state failed after its time was saved', e)
+      failure = new Error(`Your time was saved, but the timer could not be updated on this computer: ${(e as Error).message}`)
+    }
+    if (span && saved) {
+      await this.afterEntryChange(span.caseRef)
+      this.prompt({
+        type: 'describe',
+        caseKey: span.caseRef.key,
+        entryId: saved.id,
+        caseName: this.displayOf(span.caseRef),
+        actualSeconds: saved.actualSeconds
+      })
+    }
+    if (failure) throw failure
+  }
+
+  private saveSpanEntry(span: Span): Promise<Entry> {
+    return this.requireEntries().create(span.caseRef, { start: span.start, end: span.end, description: '' })
   }
 
   startTimer(caseKey: string): Promise<void> {
@@ -685,21 +706,24 @@ export class AppController implements Api {
       const c = this.scan.cases.find((x) => x.key === caseKey)
       if (!c) throw new Error('That case folder is not available right now. Check that its drive or shared folder is connected.')
       if (this.timer.running?.caseRef.key === c.key) return // already running: no-op
-      const span = await this.timer.start(c, this.d.now())
-      this.clearIdle()
-      this.dismissTimerPrompts()
-      if (span) await this.saveSpan(span)
-      this.emitState()
+      const now = this.d.now()
+      try {
+        await this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.start(c, now))
+      } finally {
+        this.clearIdle()
+        this.dismissTimerPrompts()
+        this.emitState()
+      }
     })
   }
 
   stopTimer(): Promise<void> {
     return this.serial(async () => {
       this.assertNotAwaitingEndTime()
-      const span = await this.timer.stop(this.d.now())
+      const now = this.d.now()
+      await this.saveSpanThen(this.timer.spanUntil(now), () => this.timer.stop(now))
       this.clearIdle()
       this.dismissTimerPrompts()
-      if (span) await this.saveSpan(span)
       this.emitState()
     })
   }
@@ -712,10 +736,9 @@ export class AppController implements Api {
     if (Number.isNaN(end.getTime())) throw new ValidationError('End time is not a valid date and time.')
     if (end.getTime() > this.d.now().getTime()) throw new ValidationError("End time can't be in the future.")
     if (end.getTime() < Date.parse(r.start)) throw new ValidationError('End time must be after the timer started.')
-    const span = await this.timer.stop(end)
+    await this.saveSpanThen(this.timer.spanUntil(end), () => this.timer.stop(end))
     this.dismissTimerPrompts()
     this.clearIdle()
-    if (span) await this.saveSpan(span)
     this.emitState()
   }
 
@@ -767,9 +790,15 @@ export class AppController implements Api {
       if (!r || !since || this.awaitingEndTime) return
       const now = this.d.now()
       const out = idleOutcome(r, since, now, choice)
-      if (!out.keepRunning) await this.timer.stop(now)
-      else if (out.restartAt) await this.timer.restartFrom(out.restartAt)
-      if (out.save) await this.saveSpan(out.save)
+      try {
+        await this.saveSpanThen(out.save, async () => {
+          if (!out.keepRunning) await this.timer.stop(now)
+          else if (out.restartAt) await this.timer.restartFrom(out.restartAt)
+        })
+      } catch (e) {
+        if (this.timer.running) this.pendingIdle = since // not answered: the question stays open
+        throw e
+      }
       this.emitState()
     })
   }
