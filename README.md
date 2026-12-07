@@ -28,6 +28,7 @@ Each case is simply a folder in a shared location, such as a network drive, Drop
 - [Future development](#future-development)
 - [Building from source](#building-from-source)
 - [Project layout](#project-layout)
+- [License](#license)
 
 ---
 
@@ -318,3 +319,9 @@ tests/         Unit, controller and end-to-end tests
 build/         App and tray icons
 docs/          Design, plan, Windows testing guide, future upgrades
 ```
+
+---
+
+## License
+
+[MIT](LICENSE). Anyone may use, copy, change and share this software, including commercially, as long as the copyright notice and license are kept with it. It comes with no warranty.

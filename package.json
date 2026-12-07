@@ -5,6 +5,7 @@
   "description": "Case Time Tracker",
   "main": "./out/main/index.js",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "test": "vitest run",
     "dev": "electron-vite dev",
