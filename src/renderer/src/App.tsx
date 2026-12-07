@@ -1,0 +1,75 @@
+import { useEffect, useState } from 'react'
+import type { Prompt } from '../../shared/api'
+import { useAppState } from './useAppState'
+import { Setup } from './screens/Setup'
+import { CaseList } from './screens/CaseList'
+import { CaseDetail } from './screens/CaseDetail'
+import { Prompt as DescribePrompt } from './screens/Prompt'
+import { PromptDialog } from './components/PromptDialogs'
+
+type MainPrompt = Exclude<Prompt, { type: 'describe' }>
+/** Task 12 adds the Settings and My Time screens for these views. */
+type View = { name: 'list' } | { name: 'case'; key: string } | { name: 'settings' } | { name: 'mytime' }
+
+function useHash(): string {
+  const [hash, setHash] = useState(window.location.hash)
+  useEffect(() => {
+    const on = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+  return hash
+}
+
+export function App() {
+  const hash = useHash()
+  return hash === '#/prompt' ? <DescribePrompt /> : <MainWindow />
+}
+
+function MainWindow() {
+  const { state, error } = useAppState()
+  const [view, setView] = useState<View>({ name: 'list' })
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set())
+  const [prompts, setPrompts] = useState<MainPrompt[]>([])
+
+  useEffect(
+    () =>
+      window.api.onPrompt((p) => {
+        if (p.type !== 'describe') setPrompts((q) => [...q, p])
+      }),
+    []
+  )
+
+  if (error) return <p role="alert" className="error">{error}</p>
+  if (!state) return <p className="muted">Loading...</p>
+  if (!state.profile) return <Setup />
+
+  const warnings = state.warnings.filter((w) => !dismissed.has(w))
+  const openCase = view.name === 'case' ? state.cases.find((c) => c.key === view.key) : undefined
+
+  return (
+    <>
+      {warnings.length > 0 && (
+        <div className="warnings" role="status">
+          <ul>
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+          <button onClick={() => setDismissed((d) => new Set([...d, ...warnings]))}>Dismiss</button>
+        </div>
+      )}
+      {view.name === 'case' && openCase ? (
+        <CaseDetail caseKey={openCase.key} caseName={openCase.display} onBack={() => setView({ name: 'list' })} />
+      ) : (
+        <CaseList
+          state={state}
+          onOpenCase={(key) => setView({ name: 'case', key })}
+          onSettings={() => setView({ name: 'settings' })}
+          onMyTime={() => setView({ name: 'mytime' })}
+        />
+      )}
+      {prompts[0] && <PromptDialog prompt={prompts[0]} onDone={() => setPrompts((q) => q.slice(1))} />}
+    </>
+  )
+}
