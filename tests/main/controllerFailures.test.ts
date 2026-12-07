@@ -212,6 +212,31 @@ describe('time saved before the timer file could be updated is never counted twi
   })
 })
 
+describe('a menu-bar action that fails says so in the window', () => {
+  it('a failed Stop shows why, and the message goes once the timer changes', async () => {
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    io.failBackup = true
+    expect(await ctl.fromTray('Stop', () => ctl.stopTimer())).toBe(false)
+    const shown = (await ctl.getState()).warnings
+    expect(shown.some((w) => /Stop.*menu bar.*didn't work.*disk full/.test(w))).toBe(true)
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S } }) // still running, as the message says
+    io.failBackup = false
+    expect(await ctl.fromTray('Stop', () => ctl.stopTimer())).toBe(true)
+    expect((await ctl.getState()).warnings.some((w) => /menu bar/.test(w))).toBe(false)
+  })
+
+  it('the message also goes when the timer is then stopped from the window', async () => {
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    io.failBackup = true
+    await ctl.fromTray('Stop', () => ctl.stopTimer())
+    io.failBackup = false
+    await ctl.stopTimer()
+    expect((await ctl.getState()).warnings.some((w) => /menu bar/.test(w))).toBe(false)
+  })
+})
+
 describe('a hung network drive never freezes the timer (I5)', () => {
   const within = <T,>(p: Promise<T>) => Promise.race([p.then(() => 'done'), sleep(1000).then(() => 'blocked')])
 

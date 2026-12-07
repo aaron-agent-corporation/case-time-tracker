@@ -44,9 +44,11 @@ export class AppTray {
     this.tray.destroy()
   }
 
-  private run(p: Promise<unknown>): void {
-    // A refused action (e.g. an end time is needed first) is explained in the window.
-    p.catch(() => this.actions.openWindow())
+  /** A failed action opens the window, where the controller shows why (and any question still to answer). */
+  private run(what: string, op: () => Promise<void>): void {
+    void this.ctl.fromTray(what, op).then((ok) => {
+      if (!ok) this.actions.openWindow()
+    })
   }
 
   private async update(): Promise<void> {
@@ -60,14 +62,14 @@ export class AppTray {
     const items: MenuItemConstructorOptions[] = r
       ? [
           { label: `● ${truncate(r.display, 40)} — ${elapsed}`, enabled: false },
-          { label: 'Stop', click: () => this.run(this.ctl.stopTimer()) }
+          { label: 'Stop', click: () => this.run('Stop', () => this.ctl.stopTimer()) }
         ]
       : [{ label: 'No timer running', enabled: false }]
     const recent = this.ctl.recentCases(5).filter((c) => c.key !== r?.caseRef.key)
     if (recent.length) {
       items.push({ type: 'separator' }, { label: 'Recent cases', enabled: false })
       for (const c of recent) {
-        items.push({ label: truncate(c.display, 40), click: () => this.run(this.ctl.startTimer(c.key)) })
+        items.push({ label: truncate(c.display, 40), click: () => this.run(`Starting ${c.display}`, () => this.ctl.startTimer(c.key)) })
       }
     }
     items.push(

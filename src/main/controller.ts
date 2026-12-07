@@ -118,6 +118,8 @@ export class AppController implements Api {
   private readonly run: FolderRunner
   /** Cases whose ledger write the drive didn't answer; rewritten when their location answers again. */
   private ledgerAfterRecovery = new Map<string, CaseRef>()
+  /** Why the last menu-bar timer action failed; cleared when one succeeds or the timer changes. */
+  private trayError: string | null = null
 
   private constructor(
     private readonly d: ControllerDeps,
@@ -339,6 +341,7 @@ export class AppController implements Api {
 
   private warnings(): string[] {
     const out = [...this.startupWarnings]
+    if (this.trayError) out.push(this.trayError)
     for (const loc of this.settings.locations) {
       if (this.gate.isStuck(loc.path)) {
         out.push(
@@ -888,6 +891,25 @@ export class AppController implements Api {
     return this.requireEntries().create(span.caseRef, { start: span.start, end: span.end, description: '' })
   }
 
+  /**
+   * Runs a timer action chosen in the menu bar, which has nowhere to show an error: a failure is shown in the
+   * window's message bar until it succeeds or the timer next changes. `what` names the menu item ("Stop").
+   * Returns whether it worked.
+   */
+  async fromTray(what: string, op: () => Promise<void>): Promise<boolean> {
+    try {
+      await op()
+      this.trayError = null
+      return true
+    } catch (e) {
+      this.log(`menu bar action "${what}" failed`, e)
+      this.trayError = `${what} from the menu bar didn't work: ${(e as Error).message}`
+      return false
+    } finally {
+      this.emitState()
+    }
+  }
+
   startTimer(caseKey: string): Promise<void> {
     return this.serial(async () => {
       this.requireEntries()
@@ -944,6 +966,7 @@ export class AppController implements Api {
    * timer is started/stopped, so a dialog still on screen for an earlier timer can't act on the current one.
    */
   private dismissTimerPrompts(): void {
+    this.trayError = null // the timer changed, so a failed menu-bar action's message is out of date
     this.awaitingEndTime = false
     this.longRunningPromptedFor = null
   }
