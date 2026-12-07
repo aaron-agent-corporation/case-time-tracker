@@ -1,6 +1,7 @@
 {
   "name": "case-time-tracker",
   "version": "0.1.0",
+  "productName": "Case Time Tracker",
   "description": "Case Time Tracker",
   "main": "./out/main/index.js",
   "private": true,

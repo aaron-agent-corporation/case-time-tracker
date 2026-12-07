@@ -20,6 +20,10 @@ const saveDialog = async (opts: SaveDialogOptions): Promise<string | null> => {
   return r.canceled || !r.filePath ? null : r.filePath
 }
 
+// Must run before anything reads app.getPath('userData') (single-instance lock, settings): the data folder is
+// named after the app name, which otherwise falls back to the package name.
+app.setName('Case Time Tracker')
+
 async function main(): Promise<void> {
   app.on('second-instance', () => showMainWindow())
   // The app lives in the tray: closing the window doesn't quit.
