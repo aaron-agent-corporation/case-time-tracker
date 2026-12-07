@@ -1,0 +1,8 @@
+appId: com.example.casetimetracker
+productName: Case Time Tracker
+files:
+  - out/**
+mac:
+  target: dmg
+win:
+  target: nsis
