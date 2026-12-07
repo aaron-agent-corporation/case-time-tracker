@@ -918,6 +918,22 @@ describe('rescan every 5 minutes', () => {
     expect((await ctl.getState()).pendingCount).toBe(0)
   })
 
+  it('starts the 5-minute rescan even when the first rescan fails (M5)', async () => {
+    await setupReviewer()
+    await ctl.settle()
+    ctl.dispose()
+    vi.mocked(findMovedCases).mockRejectedValueOnce(Object.assign(new Error('drive went away'), { code: 'EIO' }))
+    ctl = await AppController.create({
+      userDataDir: ud, now: () => new Date(clock), pickFolder: async () => picks.folder,
+      pickOfficeFile: async () => picks.office, pickSavePath: async () => picks.save, trash, setLoginItem
+    })
+    await expect(ctl.init()).rejects.toThrow('drive went away')
+    vi.mocked(findMovedCases).mockClear()
+    vi.advanceTimersByTime(5 * 60_000)
+    await ctl.settle()
+    expect(findMovedCases).toHaveBeenCalledTimes(1)
+  })
+
   it('rebuilds a ledger that is more than 10 minutes behind its logs', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))

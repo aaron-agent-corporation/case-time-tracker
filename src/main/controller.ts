@@ -152,8 +152,12 @@ export class AppController implements Api {
       this.awaitingEndTime = true
       this.prompt({ type: 'ask-end-time', caseName: r.caseRef.name, start: r.start })
     }
-    await this.rescan()
-    this.rescanTimer = setInterval(() => this.track(this.rescan()), RESCAN_MS)
+    try {
+      await this.rescan()
+    } finally {
+      // Start the periodic rescan even if the first one failed (a drive not yet mounted at login, say).
+      if (!this.disposed) this.rescanTimer = setInterval(() => this.track(this.rescan()), RESCAN_MS)
+    }
   }
 
   dispose(): void {
