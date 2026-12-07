@@ -65,6 +65,9 @@ describe.skipIf(!canHang)('a case location on a drive that stops answering', () 
     const warnings = (await ctl.getState()).warnings
     expect(warnings.some((w) => w.includes(share) && /not responding/.test(w))).toBe(true)
     expect(warnings.some((w) => w.includes(local) && /not responding/.test(w))).toBe(false)
+    // Changing office settings while their folder isn't answering says the change may still land later.
+    await expect(ctl.updateBilling({ incrementMinutes: 15, rounding: 'up', minimumMinutes: null }))
+      .rejects.toThrow(/isn't responding.*may still be saved/i)
 
     // Timer actions keep working, on the hung share and on the healthy folder alike.
     for (const c of [adams, jones]) {
@@ -87,5 +90,44 @@ describe.skipIf(!canHang)('a case location on a drive that stops answering', () 
     const logs = (await fs.readdir(join(adams, '.timeledger'))).filter((n) => n.startsWith('log-AA-'))
     expect(logs).toHaveLength(1)
     expect((await ctl.getState()).pendingCount).toBe(0)
+  }, 30_000)
+
+  it('starting up while a share is already hung still lists the cases this computer has time for there', async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'hungstart-'))
+    const share = join(root, 'Share')
+    const adams = join(share, 'Adams')
+    await fs.mkdir(adams, { recursive: true })
+    await fs.mkdir(join(share, 'Smith'))
+    let clock = new Date(2026, 11, 7, 9, 0, 0).getTime()
+    const boot = async () => {
+      const c = await AppController.create({
+        userDataDir: join(root, 'ud'), now: () => new Date(clock), pickFolder: async () => share,
+        pickOfficeFile: async () => null, pickSavePath: async () => null, trash: async () => {},
+        setLoginItem: () => {}, log: () => {}, folderTimeoutMs: 100
+      })
+      await within(c.init(), 3000)
+      return c
+    }
+    ctl = await boot()
+    await ctl.setupProfile('Ann Attorney', 'AA')
+    await ctl.addLocation()
+    await ctl.startTimer(adams)
+    clock += 5 * MIN
+    await ctl.stopTimer()
+    await ctl.settle()
+    ctl.dispose()
+
+    // Next morning the share hangs: even its office settings file can't be opened.
+    hungFile = join(share, '.timeledger-office.json')
+    await fs.rm(hungFile)
+    makeHungFile(hungFile)
+    ctl = await boot()
+    const s = await ctl.getState()
+    expect(s.cases.find((c) => c.key === adams)).toMatchObject({ available: true })
+    expect(s.warnings.some((w) => /not responding/.test(w))).toBe(true)
+    expect(await within(ctl.startTimer(adams), 2000)).toBe('done')
+    clock += 5 * MIN
+    expect(await within(ctl.stopTimer(), 2000)).toBe('done')
+    expect((await ctl.listEntries(adams)).entries).toHaveLength(2)
   }, 30_000)
 })

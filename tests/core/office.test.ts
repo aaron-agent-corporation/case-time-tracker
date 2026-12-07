@@ -40,6 +40,20 @@ describe('office', () => {
     expect(await findOfficeFile([a])).toBeNull()
   })
 
+  it('findOfficeFile refuses to say "none" when a location could not be checked', async () => {
+    const a = path.join(dir, 'a')
+    const b = path.join(dir, 'b')
+    await fs.mkdir(a)
+    await fs.mkdir(b)
+    const hungAt = (loc: string) => async <T>(l: string, fn: () => Promise<T>): Promise<T> => {
+      if (l === loc) throw Object.assign(new Error('not responding'), { code: 'ETIMEDOUT' })
+      return fn()
+    }
+    await expect(findOfficeFile([a, b], hungAt(b))).rejects.toThrow(/couldn't check .*b/i)
+    await createOffice(a, aaron)
+    expect(await findOfficeFile([b, a], hungAt(b))).toBe(path.join(a, OFFICE_FILE)) // found elsewhere: fine
+  })
+
   it('createOffice writes defaults with the creator as reviewer and timekeeper', async () => {
     const { path: p, office } = await createOffice(dir, { name: 'Aaron Whaley', initials: 'aw' })
     expect(p).toBe(path.join(dir, OFFICE_FILE))

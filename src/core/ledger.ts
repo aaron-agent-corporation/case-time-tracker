@@ -136,7 +136,9 @@ export async function writeLedger(
 
   const tmp = join(caseDir, `.Time Ledger.${randomUUID()}.tmp`)
   try {
-    await wb.xlsx.writeFile(tmp)
+    // Built in memory, then saved in one call: ExcelJS's own file writer can still be closing the file after
+    // it resolves, which on a network share would overlap the rename below.
+    await fs.writeFile(tmp, Buffer.from(await wb.xlsx.writeBuffer()))
     await fs.rename(tmp, join(caseDir, LEDGER_FILE))
     return 'written'
   } catch (err) {

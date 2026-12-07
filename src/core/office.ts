@@ -25,15 +25,24 @@ const upper = (s: string) => s.trim().toUpperCase()
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 const normActor = (a: Actor): Actor => ({ name: a.name.trim(), initials: upper(a.initials) })
 
+/**
+ * The first location holding the office file. Null only when every location was checked and none has one;
+ * if a location couldn't be checked (not responding, no permission), throws rather than answer "none", so a
+ * second office file is never created next to one that is only out of reach.
+ */
 export async function findOfficeFile(locationPaths: string[], run: FolderRunner = runDirect): Promise<string | null> {
+  const unchecked: string[] = []
   for (const loc of locationPaths) {
     const file = path.join(loc, OFFICE_FILE)
     try {
       await run(loc, () => fs.access(file))
       return file
-    } catch {
-      // unreachable or no office file here; try the next location
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') unchecked.push(loc)
     }
+  }
+  if (unchecked.length > 0) {
+    throw new Error(`Couldn't check ${unchecked.join(', ')} for an office settings file. It will be tried again shortly.`)
   }
   return null
 }

@@ -138,6 +138,22 @@ describe('writeLedger', () => {
     expect(await fs.readFile(join(dir, LEDGER_FILE))).toEqual(before)
     expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger', LEDGER_FILE])
   })
+  it('saves the workbook with one file call that has finished before the rename (no stray file handles)', async () => {
+    await seed()
+    const order: string[] = []
+    const writeFile = fs.writeFile.bind(fs)
+    const rename = fs.rename.bind(fs)
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (p, data, ...rest) => {
+      await writeFile(p as string, data as Buffer, ...(rest as []))
+      order.push(`write ${String(p).endsWith('.tmp') ? 'tmp' : p}${Buffer.isBuffer(data) ? ' buffer' : ''}`)
+    })
+    vi.spyOn(fs, 'rename').mockImplementation(async (a, b) => {
+      order.push('rename')
+      return rename(a, b)
+    })
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('written')
+    expect(order).toEqual(['write tmp buffer', 'rename'])
+  })
   it('returns locked on EBUSY and leaves no temp file', async () => {
     await seed()
     vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))

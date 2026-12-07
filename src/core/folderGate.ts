@@ -29,23 +29,49 @@ export class FolderGate {
   private readonly tails = new Map<string, Promise<void>>()
   private readonly stuck = new Set<string>()
 
-  /** `onRecovered` is called with the location when a stuck location's operation finally finishes. */
+  /**
+   * `onRecovered(location, ok)` is called when a stuck location's operation finally ends: `ok` is true if it
+   * succeeded (the location answers again), false if it ended in an error (reachable but failing).
+   */
   constructor(
     private readonly timeoutMs: number,
-    private readonly onRecovered?: (location: string) => void
+    private readonly onRecovered?: (location: string, ok: boolean) => void
   ) {}
 
   isStuck(location: string): boolean {
     return this.stuck.has(key(location))
   }
 
+  /**
+   * Runs `fn` when the location's earlier operations are done. Rejects with FolderNotRespondingError if the
+   * location is stuck, if `fn` doesn't finish within the timeout (the location then counts as stuck), or if
+   * it waited in line longer than the timeout (then `fn` never runs; the location isn't marked stuck).
+   */
   run<T>(location: string, fn: () => Promise<T>): Promise<T> {
     const k = key(location)
     if (this.stuck.has(k)) return Promise.reject(new FolderNotRespondingError(location))
     const prev = this.tails.get(k) ?? Promise.resolve()
-    const result = prev.then(() => this.start(k, location, fn))
-    // The next operation may start once this one finishes or is given up on.
-    const tail = result.then(
+    let started = false
+    let expired = false
+    let resolveResult!: (v: T) => void
+    let rejectResult!: (e: unknown) => void
+    const result = new Promise<T>((res, rej) => {
+      resolveResult = res
+      rejectResult = rej
+    })
+    const waitTimer = setTimeout(() => {
+      if (started) return
+      expired = true
+      rejectResult(new FolderNotRespondingError(location))
+    }, this.timeoutMs)
+    // The location's next operation may start once this one finishes, is given up on, or expired in line.
+    const turn = prev.then(() => {
+      clearTimeout(waitTimer)
+      if (expired) return
+      started = true
+      return this.start(k, location, fn).then(resolveResult, rejectResult)
+    })
+    const tail = turn.then(
       () => undefined,
       () => undefined
     )
@@ -58,16 +84,24 @@ export class FolderGate {
 
   private start<T>(k: string, location: string, fn: () => Promise<T>): Promise<T> {
     if (this.stuck.has(k)) return Promise.reject(new FolderNotRespondingError(location))
-    const work = fn()
+    let work: Promise<T>
+    try {
+      work = fn()
+    } catch (e) {
+      return Promise.reject(e)
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         this.stuck.add(k)
-        const clear = () => {
+        const clear = (ok: boolean) => {
           this.stuck.delete(k)
-          this.onRecovered?.(location)
+          this.onRecovered?.(location, ok)
         }
-        work.then(clear, clear)
+        work.then(
+          () => clear(true),
+          () => clear(false)
+        )
         reject(new FolderNotRespondingError(location))
       }, this.timeoutMs)
     })

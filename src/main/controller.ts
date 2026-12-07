@@ -126,10 +126,30 @@ export class AppController implements Api {
     private readonly timer: TimerStore,
     private readonly startupWarnings: string[]
   ) {
-    this.gate = new FolderGate(d.folderTimeoutMs ?? FOLDER_TIMEOUT_MS, (loc) => {
-      if (!this.disposed) this.track(this.afterRecovery(loc))
+    this.gate = new FolderGate(d.folderTimeoutMs ?? FOLDER_TIMEOUT_MS, (loc, ok) => {
+      if (this.disposed) return
+      // A location that answered with an error is treated like any unreachable folder: the next regular
+      // rescan tries it again (re-syncing at once would hang on a share that keeps failing slowly).
+      if (ok) this.track(this.afterRecovery(loc))
+      else this.emitState()
     })
     this.run = (loc, fn) => this.gate.run(loc, fn)
+  }
+
+  /**
+   * Reads or changes the office settings file through the gate. If its folder doesn't answer, says so plainly:
+   * a change that was already on its way may still be saved once the folder answers.
+   */
+  private async officeOp<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    try {
+      return await this.gate.run(path.dirname(file), fn)
+    } catch (e) {
+      if (!(e instanceof FolderNotRespondingError)) throw e
+      throw new Error(
+        `The folder holding the office settings file (${path.dirname(file)}) isn't responding, so the change ` +
+          "couldn't be confirmed. It may still be saved when the folder answers: check Settings again then."
+      )
+    }
   }
 
   /** A location that stopped answering is back: write what waited for it and refresh. */
@@ -547,7 +567,7 @@ export class AppController implements Api {
       const next: Profile = { ...newProfile(n, i), ...(prev ? { installId: prev.installId } : {}) }
       const file = this.settings.officeFilePath
       // Already in an office: update it first, so taken initials are refused before anything changes here.
-      if (prev && file) await this.applyOffice(file, await this.gate.run(path.dirname(file), () => changeTimekeeper(file, prev, next)))
+      if (prev && file) await this.applyOffice(file, await this.officeOp(file, () => changeTimekeeper(file, prev, next)))
       this.settings.profile = next
       await this.saveSettings()
       this.makeEntryService()
@@ -625,8 +645,21 @@ export class AppController implements Api {
     for (const loc of next.unavailableLocations) {
       if (!this.gate.isStuck(loc)) continue
       const here = (p: string) => samePathKey(p) === samePathKey(loc)
-      next.cases.push(...prev.cases.filter((c) => here(c.locationPath)))
-      next.folders.push(...prev.folders.filter((f) => here(f.locationPath)))
+      const kept = prev.cases.filter((c) => here(c.locationPath))
+      const keptFolders = prev.folders.filter((f) => here(f.locationPath))
+      if (keptFolders.length === 0) {
+        // Not scanned yet this session (the share was already hung at startup): use the cases this computer
+        // has time for there.
+        const excluded = this.settings.locations.find((l) => here(l.path))?.excluded ?? []
+        for (const key of this.backup.caseKeys()) {
+          const name = path.basename(key)
+          if (!here(path.dirname(key)) || excluded.includes(name)) continue
+          kept.push({ key, name, locationPath: loc })
+          keptFolders.push({ locationPath: loc, name, excluded: false })
+        }
+      }
+      next.cases.push(...kept)
+      next.folders.push(...keptFolders)
     }
     next.cases.sort((a, b) => compareNames(a.name, b.name))
     this.scan = next
@@ -1121,7 +1154,7 @@ export class AppController implements Api {
     if (!picked) return
     const file = path.resolve(picked)
     if (path.basename(file) !== OFFICE_FILE) throw new ValidationError(`Please choose a file named ${OFFICE_FILE}.`)
-    await this.applyOffice(file, await this.gate.run(path.dirname(file), () => joinOffice(file, p)))
+    await this.applyOffice(file, await this.officeOp(file, () => joinOffice(file, p)))
     this.emitState()
   }
 
@@ -1132,7 +1165,7 @@ export class AppController implements Api {
       rounding: b?.rounding === 'up' || b?.rounding === 'nearest' ? b.rounding : invalid('Rounding must be up or nearest.'),
       minimumMinutes: b?.minimumMinutes === null ? null : positiveInt(b?.minimumMinutes, 600, 'Minimum')
     }
-    await this.applyOffice(file, await this.gate.run(path.dirname(file), () => updateOffice(file, this.actor, (o) => ({ ...o, billing }))))
+    await this.applyOffice(file, await this.officeOp(file, () => updateOffice(file, this.actor, (o) => ({ ...o, billing }))))
     this.emitState()
   }
 
@@ -1140,7 +1173,7 @@ export class AppController implements Api {
     const file = this.requireReviewer()
     const who = upper(initials)
     if (!INITIALS_RE.test(who)) throw new ValidationError('Initials must be 1 to 5 letters or digits.')
-    const next = await this.gate.run(path.dirname(file), () =>
+    const next = await this.officeOp(file, () =>
       updateOffice(file, this.actor, (o) => {
         const rest = o.reviewers.filter((r) => upper(r) !== who)
         if (on) return rest.length === o.reviewers.length ? { ...o, reviewers: [...o.reviewers, who] } : o

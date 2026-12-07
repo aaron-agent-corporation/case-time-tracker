@@ -111,8 +111,35 @@ describe('FolderGate', () => {
     expect(recovered).not.toHaveBeenCalled()
     hang.resolve()
     await sleep(0)
-    expect(recovered).toHaveBeenCalledWith('/L')
+    expect(recovered).toHaveBeenCalledWith('/L', true)
     await gate.run('/L', async () => 'fine')
     expect(recovered).toHaveBeenCalledTimes(1) // only after being stuck
+  })
+
+  it('says the location is back but failing when the stuck operation ends in an error', async () => {
+    const recovered = vi.fn()
+    const gate = new FolderGate(20, recovered)
+    const hang = deferred()
+    await gate.run('/L', () => hang.promise).catch(() => undefined)
+    hang.reject(Object.assign(new Error('host is down'), { code: 'EHOSTDOWN' }))
+    await sleep(0)
+    expect(recovered).toHaveBeenCalledWith('/L', false)
+    expect(gate.isStuck('/L')).toBe(false)
+  })
+
+  it('gives up on work that waited in line longer than the timeout, without running it or marking the location stuck', async () => {
+    const gate = new FolderGate(50)
+    const slow = () => sleep(35) // slow but answering
+    const a = gate.run('/L', slow)
+    const b = gate.run('/L', slow)
+    const fn = vi.fn(async () => 'late')
+    const t0 = Date.now()
+    await expect(gate.run('/L', fn)).rejects.toMatchObject({ code: 'ETIMEDOUT' })
+    expect(Date.now() - t0).toBeLessThan(65)
+    await Promise.all([a, b])
+    await sleep(0)
+    expect(fn).not.toHaveBeenCalled()
+    expect(gate.isStuck('/L')).toBe(false)
+    expect(await gate.run('/L', async () => 'next')).toBe('next')
   })
 })
