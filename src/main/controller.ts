@@ -645,7 +645,7 @@ export class AppController implements Api {
       if (this.timer.running?.caseRef.key === c.key) return // already running: no-op
       const span = await this.timer.start(c, this.d.now())
       this.clearIdle()
-      this.longRunningPromptedFor = null
+      this.dismissTimerPrompts()
       if (span) await this.saveSpan(span)
       this.emitState()
     })
@@ -656,7 +656,7 @@ export class AppController implements Api {
       this.assertNotAwaitingEndTime()
       const span = await this.timer.stop(this.d.now())
       this.clearIdle()
-      this.longRunningPromptedFor = null
+      this.dismissTimerPrompts()
       if (span) await this.saveSpan(span)
       this.emitState()
     })
@@ -671,19 +671,29 @@ export class AppController implements Api {
     if (end.getTime() > this.d.now().getTime()) throw new ValidationError("End time can't be in the future.")
     if (end.getTime() < Date.parse(r.start)) throw new ValidationError('End time must be after the timer started.')
     const span = await this.timer.stop(end)
-    this.awaitingEndTime = false
-    this.longRunningPromptedFor = null
+    this.dismissTimerPrompts()
     this.clearIdle()
     if (span) await this.saveSpan(span)
     this.emitState()
   }
 
+  /**
+   * Forget both open timer questions (long-running and ask-end-time). Called whenever one is answered or the
+   * timer is started/stopped, so a dialog still on screen for an earlier timer can't act on the current one.
+   */
+  private dismissTimerPrompts(): void {
+    this.awaitingEndTime = false
+    this.longRunningPromptedFor = null
+  }
+
+  /** Acts only while the long-running prompt it answers is still open for the running timer; otherwise a no-op. */
   answerLongRunning(a: 'still-working' | { endAt: Iso }): Promise<void> {
     return this.serial(async () => {
-      if (!this.timer.running) return
+      const r = this.timer.running
+      if (!r || this.longRunningPromptedFor === null || this.longRunningPromptedFor !== r.lastConfirmedAt) return
       if (a === 'still-working') {
         await this.timer.confirm(this.d.now())
-        this.longRunningPromptedFor = null
+        this.dismissTimerPrompts()
         this.emitState()
         return
       }
@@ -691,16 +701,17 @@ export class AppController implements Api {
     })
   }
 
+  /** Acts only while an ask-end-time prompt is pending; otherwise a no-op. */
   answerEndTime(endAt: Iso | 'discard'): Promise<void> {
     return this.serial(async () => {
+      if (!this.awaitingEndTime) return
       if (!this.timer.running) {
-        this.awaitingEndTime = false
+        this.dismissTimerPrompts()
         return
       }
       if (endAt !== 'discard') return this.stopAt(endAt)
       await this.timer.stop(this.d.now())
-      this.awaitingEndTime = false
-      this.longRunningPromptedFor = null
+      this.dismissTimerPrompts()
       this.clearIdle()
       this.emitState()
     })
@@ -711,7 +722,7 @@ export class AppController implements Api {
       const r = this.timer.running
       const since = this.pendingIdle
       this.clearIdle()
-      if (!r || !since) return
+      if (!r || !since || this.awaitingEndTime) return
       const now = this.d.now()
       const out = idleOutcome(r, since, now, choice)
       if (!out.keepRunning) await this.timer.stop(now)
@@ -762,6 +773,7 @@ export class AppController implements Api {
       const caseName = this.displayOf(r.caseRef)
       if (opts.afterWake) {
         this.awaitingEndTime = true
+        this.clearIdle() // the end-time question supersedes any open idle prompt
         this.prompt({ type: 'ask-end-time', caseName, start: r.start })
         return true
       }

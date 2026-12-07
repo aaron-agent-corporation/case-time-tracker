@@ -438,6 +438,113 @@ describe('forgotten timers', () => {
   })
 })
 
+describe('stale prompt answers are inert', () => {
+  /** Timer on Smith past the limit: long-running shown, then the machine wakes and ask-end-time is shown too. */
+  async function bothPromptsOpen() {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 181 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    clock += 20 * MIN
+    expect(await ctl.checkLongRunning({ afterWake: true })).toBe(true)
+    expect(prompts.map((p) => p.type)).toEqual(['long-running', 'ask-end-time'])
+  }
+
+  it('answering long-running with an end time, then starting B: the leftover ask-end-time discard leaves B running', async () => {
+    await bothPromptsOpen()
+    await ctl.answerLongRunning({ endAt: iso(T0 + 3 * 60 * MIN) })
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+    await ctl.startTimer(A)
+    const bStart = (await ctl.getState()).running?.start
+    clock += 5 * MIN
+    await ctl.answerEndTime('discard')
+    await ctl.answerEndTime(iso(clock))
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: A }, start: bStart })
+    expect((await ctl.listEntries(A)).entries).toEqual([])
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+  })
+
+  it('answering ask-end-time, then starting B: the leftover long-running answer leaves B running', async () => {
+    await bothPromptsOpen()
+    await ctl.answerEndTime(iso(T0 + 2 * 60 * MIN))
+    await ctl.startTimer(A)
+    clock += 5 * MIN
+    await ctl.answerLongRunning({ endAt: iso(clock) })
+    await ctl.answerLongRunning('still-working')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: A }, lastConfirmedAt: iso(clock - 5 * MIN) })
+    expect((await ctl.listEntries(A)).entries).toEqual([])
+  })
+
+  it('"still working" also dismisses an open ask-end-time, so its leftover discard is inert', async () => {
+    await bothPromptsOpen()
+    await ctl.answerLongRunning('still-working')
+    await ctl.answerEndTime('discard')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+  })
+
+  it('a long-running answer after switching to B has no effect on B', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 181 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    await ctl.startTimer(A) // switch instead of answering
+    clock += 5 * MIN
+    await ctl.answerLongRunning({ endAt: iso(clock) })
+    await ctl.answerLongRunning('still-working')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: A }, start: iso(clock - 5 * MIN), lastConfirmedAt: iso(clock - 5 * MIN) })
+    expect((await ctl.listEntries(A)).entries).toEqual([])
+  })
+
+  it('an ask-end-time answer after the timer was stopped and B started has no effect on B', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 4 * 60 * MIN
+    ctl = await boot()
+    await ctl.answerEndTime(iso(T0 + 60 * MIN))
+    await ctl.startTimer(A)
+    clock += 5 * MIN
+    await ctl.answerEndTime(iso(clock))
+    expect((await ctl.getState()).running?.caseRef.key).toBe(A)
+    expect((await ctl.listEntries(A)).entries).toEqual([])
+  })
+
+  it('an idle prompt left open when ask-end-time appears is superseded and inert', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(16 * 60)
+    clock += 200 * MIN
+    await ctl.idleTick(2)
+    expect(prompts.map((p) => p.type)).toEqual(['idle'])
+    expect(await ctl.checkLongRunning({ afterWake: true })).toBe(true)
+    await ctl.answerIdle('discard-idle')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+    expect((await ctl.listEntries(S)).entries).toEqual([])
+    await ctl.answerEndTime(iso(T0 + 60 * MIN))
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+  })
+
+  it('answerEndTime with no pending ask-end-time is a no-op', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    await ctl.answerEndTime('discard')
+    await ctl.answerEndTime(iso(clock))
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+    expect((await ctl.listEntries(S)).entries).toEqual([])
+  })
+
+  it('answerLongRunning with no open long-running prompt is a no-op', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    await ctl.answerLongRunning({ endAt: iso(clock) })
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+  })
+})
+
 describe('idle', () => {
   async function goIdle() {
     await setupReviewer()
