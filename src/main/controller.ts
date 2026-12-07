@@ -189,6 +189,20 @@ export class AppController implements Api {
         `The saved timer file was damaged, so a running timer may have been lost. The damaged file was kept at ${timer.recoveredFromCorrupt}.`
       )
     }
+    const saved = timer.running && savedSpanCase(backup, timer.running)
+    if (saved) {
+      // Last time, the timer's span was saved as an entry but the timer file couldn't then be updated, so the
+      // file still says it is running. Stop it rather than count that time again.
+      try {
+        await timer.clear()
+      } catch (e) {
+        timer.forget() // checked again at the next start
+        d.log?.('clearing an already-saved timer failed', e)
+      }
+      warnings.push(
+        `The timer on ${saved} was stopped: its time had already been saved as an entry before the app last closed, and keeping it running would have counted that time twice. Start it again if you are still working on that case.`
+      )
+    }
     return new AppController(d, settings, backup, timer, warnings)
   }
 
@@ -1219,4 +1233,16 @@ export class AppController implements Api {
 
 function invalid(message: string): never {
   throw new ValidationError(message)
+}
+
+/**
+ * The case name, if the backup already has an entry created from this running timer's span (an entry on the
+ * same case starting at the same second the timer started), else null.
+ */
+function savedSpanCase(backup: LocalBackup, r: Running): string | null {
+  const start = Date.parse(r.start)
+  const hit = backup
+    .recordsFor(r.caseRef.key)
+    .some((rec) => rec.kind === 'create' && Date.parse(rec.values.start) === start)
+  return hit ? r.caseRef.name : null
 }

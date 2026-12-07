@@ -1,9 +1,8 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import type { CaseRef, Profile } from './types'
 import type { LogRecord } from './changeLog'
-import { readCaseLogs } from './changeLog'
+import { readCaseLogs, recordKey } from './changeLog'
 import { runDirect, type FolderRunner } from './folderGate'
 import { readJson, writeJsonAtomic } from './jsonFile'
 
@@ -17,9 +16,6 @@ interface Item {
 interface BackupFile {
   items: Item[]
 }
-
-/** Records have seconds-precision timestamps, so identity is deep equality, not (entryId, kind, at). */
-const sameRecord = (a: LogRecord, b: LogRecord) => isDeepStrictEqual(a, b)
 
 export class LocalBackup {
   private queue: Promise<void> = Promise.resolve()
@@ -57,19 +53,30 @@ export class LocalBackup {
     return this.queue
   }
 
+  /**
+   * Every call adds a record, even one identical to an earlier one: the same change made twice within one
+   * second (B, then C, then B again) is two real changes, and dropping the repeat would leave the entry on C.
+   */
   add(c: CaseRef, rec: LogRecord): Promise<void> {
-    return this.change((items) =>
-      items.some((i) => i.caseKey === c.key && sameRecord(i.record, rec))
-        ? null
-        : [...items, { caseKey: c.key, caseName: c.name, record: rec, synced: false }]
-    )
+    return this.change((items) => [...items, { caseKey: c.key, caseName: c.name, record: rec, synced: false }])
   }
 
+  /**
+   * `records` were written to the case folder (as recordsFor returned them, oldest first). Each one accounts
+   * for one stored copy, the earliest, so a repeat of a record added after the write began stays pending.
+   */
   markSynced(caseKey: string, records: LogRecord[]): Promise<void> {
     return this.change((items) => {
+      const left = new Map<string, number>()
+      for (const r of records) left.set(recordKey(r), (left.get(recordKey(r)) ?? 0) + 1)
       let changed = false
       const out = items.map((i) => {
-        if (i.caseKey !== caseKey || i.synced || !records.some((r) => sameRecord(r, i.record))) return i
+        if (i.caseKey !== caseKey) return i
+        const k = recordKey(i.record)
+        const n = left.get(k) ?? 0
+        if (n === 0) return i
+        left.set(k, n - 1)
+        if (i.synced) return i
         changed = true
         return { ...i, synced: true }
       })

@@ -331,6 +331,42 @@ describe('a hung case folder never blocks (I5)', () => {
   })
 })
 
+describe('a change repeated within one second', () => {
+  const same = () => new Date(Date.UTC(2026, 11, 6, 16, 0, 0))
+
+  it('B, then C, then B again in the same second ends on B, in the list and in the case folder', async () => {
+    const { svc, backup } = await setup(A)
+    const e = await svc.create(c, vals('A'))
+    await svc.whenIdle()
+    const svc2 = new EntryService({ profile: A, backup, getOffice: () => office, onCaseChanged: onChanged, now: same })
+    services.push(svc2)
+    await svc2.update(c, e.id, vals('B'))
+    await svc2.whenIdle() // B reaches the case folder before the next two changes
+    await svc2.update(c, e.id, vals('C'))
+    await svc2.update(c, e.id, vals('B'))
+    await svc2.whenIdle()
+    expect((await svc2.list(c)).entries.map((x) => x.description)).toEqual(['B'])
+    expect((await readLog(A)).map((r) => (r.kind === 'delete' ? '' : r.values.description))).toEqual(['A', 'B', 'C', 'B'])
+    expect(backup.pending()).toEqual([])
+  })
+
+  it('shows the latest value while the repeat is still waiting to be written', async () => {
+    const { svc, backup } = await setup(A)
+    const e = await svc.create(c, vals('A'))
+    await svc.whenIdle()
+    const svc2 = new EntryService({ profile: A, backup, getOffice: () => office, onCaseChanged: onChanged, now: same })
+    services.push(svc2)
+    await svc2.update(c, e.id, vals('B'))
+    await svc2.whenIdle()
+    io.failLogWrites = true
+    await svc2.update(c, e.id, vals('C'))
+    await svc2.update(c, e.id, vals('B'))
+    await svc2.whenIdle()
+    expect((await svc2.list(c)).entries.map((x) => x.description)).toEqual(['B'])
+    io.failLogWrites = false
+  })
+})
+
 describe('markSynced failing after the append (M3)', () => {
   it('still notifies the case change; the records stay pending and are never appended twice', async () => {
     const { svc, backup } = await setup(A)

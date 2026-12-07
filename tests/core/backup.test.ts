@@ -54,12 +54,29 @@ describe('LocalBackup', () => {
     expect(reloaded.recordsFor(c.key)).toEqual([r1, r2])
   })
 
-  it('does not add the same record twice', async () => {
+  it('keeps a change repeated within one second (B, then C, then B again)', async () => {
     const c = caseRef('Smith')
     const b = await LocalBackup.load(dir)
-    await b.add(c, create('e1'))
-    await b.add(c, create('e1'))
-    expect(b.recordsFor(c.key)).toHaveLength(1)
+    const toB = { ...update('e1', '2026-12-06T11:00:00-05:00'), values: { ...vals, description: 'B' } }
+    const toC = { ...toB, values: { ...vals, description: 'C' } }
+    await b.add(c, toB)
+    await b.add(c, toC)
+    await b.add(c, toB)
+    expect(b.recordsFor(c.key)).toEqual([toB, toC, toB])
+    expect((await LocalBackup.load(dir)).recordsFor(c.key)).toEqual([toB, toC, toB])
+  })
+
+  it('markSynced marks one stored copy per written record, so a repeat added after the write stays pending', async () => {
+    const c = caseRef('Smith')
+    const b = await LocalBackup.load(dir)
+    const r = update('e1', '2026-12-06T11:00:00-05:00')
+    await b.add(c, r)
+    const written = b.recordsFor(c.key)
+    await b.add(c, r) // the same change made again before the write finished
+    await b.markSynced(c.key, written)
+    expect(b.pending().map((p) => p.record)).toEqual([r])
+    await b.markSynced(c.key, b.recordsFor(c.key))
+    expect(b.pending()).toEqual([])
   })
 
   it('keeps two same-second records that differ in values, and marks only the written one', async () => {

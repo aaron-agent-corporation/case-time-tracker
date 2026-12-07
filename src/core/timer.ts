@@ -91,6 +91,11 @@ export class TimerStore {
     this.state = null
   }
 
+  /** Stops the running timer without returning a span (its time was already saved). */
+  async clear(): Promise<void> {
+    await this.set(null)
+  }
+
   async stop(end: Date): Promise<Span | null> {
     const prev = this.state
     if (!prev) return null

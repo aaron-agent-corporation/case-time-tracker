@@ -60,10 +60,19 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
 }
 
-/** `base` plus every record of `extra` not already in it (deep equality), keeping order. */
+/**
+ * `base` plus the records of `extra` it lacks, keeping order. Counts copies: a record `extra` holds twice
+ * (the same change made twice within one second) is added once if `base` already has one copy of it.
+ */
 function union(base: LogRecord[], extra: LogRecord[]): LogRecord[] {
-  const have = new Set(base.map(recordKey))
-  return [...base, ...extra.filter((r) => !have.has(recordKey(r)))]
+  const have = new Map<string, number>()
+  for (const r of base) have.set(recordKey(r), (have.get(recordKey(r)) ?? 0) + 1)
+  const added = extra.filter((r) => {
+    const n = have.get(recordKey(r)) ?? 0
+    if (n > 0) have.set(recordKey(r), n - 1)
+    return n === 0
+  })
+  return [...base, ...added]
 }
 
 /**

@@ -8,13 +8,14 @@ import { toLocalIso } from '../../src/core/time'
 import type { Prompt } from '../../src/shared/api'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const io = vi.hoisted(() => ({ failBackup: false, hang: null as Promise<void> | null }))
+const io = vi.hoisted(() => ({ failBackup: false, failTimer: false, hang: null as Promise<void> | null }))
 vi.mock('../../src/core/jsonFile', async (orig) => {
   const m = await orig<typeof import('../../src/core/jsonFile')>()
   return {
     ...m,
     writeJsonAtomic: async (path: string, data: unknown) => {
       if (io.failBackup && /backup\.json$/.test(path)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      if (io.failTimer && /timer\.json$/.test(path)) throw Object.assign(new Error('file locked'), { code: 'EBUSY' })
       if (io.hang && /Smith[\\/]\.timeledger[\\/]log-/.test(path)) await io.hang // a hung network drive
       return m.writeJsonAtomic(path, data)
     }
@@ -37,6 +38,7 @@ let ctl: AppController
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   io.failBackup = false
+  io.failTimer = false
   root = await fs.mkdtemp(join(tmpdir(), 'ctlf-'))
   ud = join(root, 'ud')
   loc = join(root, 'Clients')
@@ -64,12 +66,31 @@ beforeEach(async () => {
 
 afterEach(async () => {
   io.failBackup = false
+  io.failTimer = false
   io.hang = null
   await ctl.settle()
   ctl.dispose()
   vi.useRealTimers()
   await fs.rm(root, { recursive: true, force: true })
 })
+
+/** Quits and starts the app again on the same computer (same settings, backup and timer files). */
+async function restart(): Promise<void> {
+  await ctl.settle()
+  ctl.dispose()
+  ctl = await AppController.create({
+    userDataDir: ud,
+    now: () => new Date(clock),
+    pickFolder: async () => loc,
+    pickOfficeFile: async () => null,
+    pickSavePath: async () => null,
+    trash: async () => undefined,
+    setLoginItem: () => undefined
+  })
+  ctl.onPrompt((p) => prompts.push(p))
+  await ctl.init()
+  await ctl.settle()
+}
 
 const timerFile = async () => JSON.parse(await fs.readFile(join(ud, 'timer.json'), 'utf8')).running
 
@@ -121,6 +142,73 @@ describe('a finished span is never lost when saving it fails (I1)', () => {
     io.failBackup = true
     await expect(ctl.answerIdle('stop-at-idle')).rejects.toThrow('disk full')
     expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+  })
+})
+
+describe('time saved before the timer file could be updated is never counted twice', () => {
+  it('stop: after a restart the timer is not running again and the time is saved once', async () => {
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    io.failTimer = true
+    await expect(ctl.stopTimer()).rejects.toThrow(/time was saved/)
+    expect(await timerFile()).toMatchObject({ caseRef: { key: S }, start: iso(T0) }) // the file still says running
+    io.failTimer = false
+    clock += 30 * MIN
+    await restart()
+    expect((await ctl.getState()).running).toBeNull()
+    expect(await timerFile()).toBeNull()
+    await ctl.stopTimer() // nothing to stop
+    expect((await ctl.listEntries(S)).entries).toMatchObject([{ start: iso(T0), end: iso(T0 + 10 * MIN) }])
+  })
+
+  it('switch: after a restart neither timer is running, and a note says why', async () => {
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    io.failTimer = true
+    await expect(ctl.startTimer(A)).rejects.toThrow(/time was saved/)
+    io.failTimer = false
+    await restart()
+    const s = await ctl.getState()
+    expect(s.running).toBeNull()
+    expect(s.warnings.some((w) => w.includes('Smith') && /already been saved/.test(w))).toBe(true)
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+    expect((await ctl.listEntries(A)).entries).toHaveLength(0)
+  })
+
+  it('idle discard: after a restart the time before the idle break is saved once', async () => {
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(16 * 60)
+    clock += 10 * MIN
+    await ctl.idleTick(3)
+    io.failTimer = true
+    await expect(ctl.answerIdle('discard-idle')).rejects.toThrow(/time was saved/)
+    io.failTimer = false
+    await restart()
+    expect((await ctl.getState()).running).toBeNull()
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+  })
+
+  it('a timer still running normally is kept across a restart', async () => {
+    await ctl.stopTimer()
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    await restart()
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
+    expect((await ctl.getState()).warnings.some((w) => /already been saved/.test(w))).toBe(false)
+  })
+
+  it('is still stopped after a restart when clearing the timer file fails again', async () => {
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    io.failTimer = true
+    await expect(ctl.stopTimer()).rejects.toThrow(/time was saved/)
+    await restart() // the timer file still can't be written
+    expect((await ctl.getState()).running).toBeNull()
+    io.failTimer = false
+    await restart()
+    expect((await ctl.getState()).running).toBeNull()
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
   })
 })
 
