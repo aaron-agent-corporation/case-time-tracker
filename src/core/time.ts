@@ -13,3 +13,21 @@ export function toLocalIso(d: Date): Iso {
     `${sign}${p2(Math.floor(abs / 60))}:${p2(abs % 60)}`
   )
 }
+
+/**
+ * Date and 12-hour time as written in the ISO string itself (its own recorded offset),
+ * never converted through the machine's time zone.
+ */
+export function wallClock(iso: Iso): { date: string; time: string } {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(iso)
+  if (!m) throw new Error(`Invalid ISO timestamp: ${iso}`)
+  const h24 = Number(m[2])
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
+  return { date: m[1], time: `${h12}:${m[3]} ${h24 < 12 ? 'AM' : 'PM'}` }
+}
+
+/** Whole seconds as h:mm (seconds truncated), e.g. 3900 -> "1:05". */
+export function formatDuration(totalSeconds: number): string {
+  const mins = Math.floor(Math.max(0, totalSeconds) / 60)
+  return `${Math.floor(mins / 60)}:${p2(mins % 60)}`
+}

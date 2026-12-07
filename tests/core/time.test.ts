@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { toLocalIso } from '../../src/core/time'
+import { toLocalIso, wallClock, formatDuration } from '../../src/core/time'
 
 const origTz = process.env.TZ
 afterEach(() => {
@@ -28,5 +28,31 @@ describe('toLocalIso', () => {
     process.env.TZ = 'America/New_York'
     const d = new Date('2026-12-06T14:15:00Z')
     expect(Date.parse(toLocalIso(d))).toBe(d.getTime())
+  })
+})
+
+describe('wallClock', () => {
+  it('reads date and 12h time from the ISO string itself, ignoring machine TZ', () => {
+    process.env.TZ = 'Asia/Tokyo'
+    expect(wallClock('2026-12-06T09:15:00-05:00')).toEqual({ date: '2026-12-06', time: '9:15 AM' })
+  })
+  it('formats afternoon, noon and midnight', () => {
+    expect(wallClock('2026-12-06T13:05:00+00:00').time).toBe('1:05 PM')
+    expect(wallClock('2026-12-06T12:00:00-05:00').time).toBe('12:00 PM')
+    expect(wallClock('2026-12-06T00:30:00-05:00').time).toBe('12:30 AM')
+  })
+  it('keeps the recorded date even when UTC date differs', () => {
+    expect(wallClock('2026-12-06T23:50:00-05:00').date).toBe('2026-12-06')
+  })
+  it('throws on a malformed string', () => {
+    expect(() => wallClock('nope')).toThrow()
+  })
+})
+
+describe('formatDuration', () => {
+  it('formats seconds as h:mm, truncating seconds', () => {
+    expect(formatDuration(3900)).toBe('1:05')
+    expect(formatDuration(59)).toBe('0:00')
+    expect(formatDuration(36000 + 60 * 7)).toBe('10:07')
   })
 })
