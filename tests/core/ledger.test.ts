@@ -200,4 +200,25 @@ describe('cleanConflictedCopies', () => {
     expect(removed.sort()).toEqual(result.sort())
     expect((await fs.readdir(dir)).sort()).toEqual([broken, LEDGER_FILE, 'notes.xlsx', user].sort())
   })
+
+  it('removes only known sync-conflict names, even when a user copy carries the ledger keyword (M6)', async () => {
+    const conflicts = [
+      "Time Ledger (Aaron's conflicted copy 2026-12-06).xlsx", // Dropbox
+      'Time Ledger (conflicted copy 2026-12-06 093000).xlsx', // Dropbox, older style
+      'Time Ledger-OFFICE-PC2.xlsx', // OneDrive: -<machine name>
+      'Time Ledger-LAPTOP_7.xlsx'
+    ]
+    const userCopies = [
+      'Time Ledger copy.xlsx', // Finder duplicate
+      'Time Ledger - old.xlsx',
+      'Time Ledger - Copy.xlsx', // Windows Explorer duplicate
+      'Time Ledger (2).xlsx',
+      'Time Ledger-My Backup.xlsx', // a space: not a machine name
+      'Time Ledger (old copy).xlsx'
+    ]
+    for (const n of [...conflicts, ...userCopies]) await makeBook(join(dir, n), LEDGER_KEYWORD)
+    const result = await cleanConflictedCopies(dir, (p) => fs.rm(p))
+    expect(result.sort()).toEqual(conflicts.map((n) => join(dir, n)).sort())
+    expect((await fs.readdir(dir)).sort()).toEqual([...userCopies].sort())
+  })
 })
