@@ -1,5 +1,7 @@
 # Follow-ups after the initial build (2026-12-06)
 
+Possible upgrades for the office to decide on: access levels (administrator, editor, staff) — see docs/future-upgrades/roles-and-permissions.md.
+
 Parked after the final review (not fixed yet):
 
 - **Hung network drive can still freeze timer actions.** When an SMB share hangs at the kernel level, timed-out reads keep holding Node's 4 I/O threads, so local backup and timer writes queue behind them. Rescan, office reads and findOfficeFile have no timeout. No data is lost: the backup and timer.json persist, and a restart recovers through the end-time prompt. Fix: at most one outstanding folder operation per case, timeouts on rescan and office reads, and a larger UV_THREADPOOL_SIZE set early in main. Repro probe: scratchpad probe3/i5.test.ts (may be cleared).
