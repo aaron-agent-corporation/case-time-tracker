@@ -4,13 +4,20 @@ A small desktop app for a law office to track time by case. Each case is simply 
 
 ## Install
 
-The app is not code-signed, so macOS and Windows will warn that it comes from an unidentified developer. This is expected.
+The app is not signed with an Apple or Microsoft developer certificate (on the Mac it carries only an ad-hoc signature), so macOS and Windows will warn that it comes from an unidentified developer. This is expected.
 
 ### Mac
 
 1. Open the `.dmg` (`Case Time Tracker-0.1.0-arm64.dmg` for Apple silicon Macs, `Case Time Tracker-0.1.0.dmg` for Intel Macs).
 2. Drag **Case Time Tracker** into **Applications**.
-3. First launch only: in Applications, right-click the app and choose **Open**, then click **Open** in the dialog. If that option is not offered, try to open the app once, then go to **System Settings > Privacy & Security**, scroll to the message about Case Time Tracker and click **Open Anyway**.
+3. First launch only: double-click the app in Applications. macOS blocks it the first time; click **Done** (or **OK**). Then open **System Settings > Privacy & Security**, scroll down to the message about Case Time Tracker and click **Open Anyway**, then confirm. The **Open Anyway** button only appears after that first blocked attempt, and only for about an hour. (On older macOS versions, right-clicking the app and choosing **Open** also works.)
+4. If macOS instead says the app "is damaged and can't be opened", the download was quarantined. Open **Terminal** (in Applications > Utilities) and run:
+
+   ```
+   xattr -cr "/Applications/Case Time Tracker.app"
+   ```
+
+   Then open the app normally.
 
 ### Windows
 
@@ -42,8 +49,8 @@ Requires Node.js and `npm install`.
 npm test             # unit and end-to-end tests
 npm run typecheck
 npm run dev          # run the app in development
-npm run dist:mac     # .dmg for arm64 and x64, in dist/
+npm run dist:mac     # .dmg for arm64 and x64 (ad-hoc signed), in dist/
 npm run dist:win     # NSIS installer (x64), in dist/
 ```
 
-`npm run dist:win` also works on a Mac (no Wine needed) because the installer is unsigned. Installers are written to `dist/`, which is not committed. Icons are in `build/` (`icon.png` is the app icon, `trayTemplate*.png` the macOS menu bar icon).
+`npm run dist:win` also works on a Mac (no Wine needed) because the installer is unsigned. Installers are written to `dist/`, which is not committed. Check a Mac build's signature with `codesign --verify --deep --strict --verbose=2 "dist/mac-arm64/Case Time Tracker.app"` (and `dist/mac/...` for Intel). Icons are in `build/` (`icon.png` is the app icon, `trayTemplate*.png` the macOS menu bar icon).
