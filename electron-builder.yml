@@ -1,4 +1,4 @@
-appId: com.example.casetimetracker
+appId: com.casetimetracker.app
 productName: Case Time Tracker
 files:
   - out/**
