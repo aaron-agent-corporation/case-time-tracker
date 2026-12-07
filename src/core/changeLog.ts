@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import type { Actor, Entry, EntryValues, Iso, Profile } from './types'
 import { readJson, writeJsonAtomic } from './jsonFile'
 import { actualSeconds } from './rounding'
+import { isIso } from './validate'
 
 export type LogRecord =
   | { kind: 'create'; entryId: string; at: Iso; by: Actor; timekeeper: Actor; values: EntryValues }
@@ -59,9 +60,6 @@ export async function ensureLogDir(caseDir: string, opts: HideOptions = {}): Pro
   return dir
 }
 
-/** A date and time with an explicit offset (or Z), as the app writes them, that also parses. */
-const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
-const isIso = (v: unknown): v is Iso => typeof v === 'string' && ISO_RE.test(v) && !Number.isNaN(Date.parse(v))
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const isActor = (v: unknown): v is Actor => isObject(v) && typeof v.name === 'string' && typeof v.initials === 'string'
 const isValues = (v: unknown): v is EntryValues =>
