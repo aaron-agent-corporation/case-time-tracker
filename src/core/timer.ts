@@ -87,6 +87,12 @@ export class TimerStore {
     await this.set({ ...this.state, lastConfirmedAt: toLocalIso(now) })
   }
 
+  /** The running case's folder was renamed/moved: point the timer at its new location. */
+  async relink(oldKey: string, to: CaseRef): Promise<void> {
+    if (!this.state || this.state.caseRef.key !== oldKey) return
+    await this.set({ ...this.state, caseRef: to })
+  }
+
   async restartFrom(now: Date): Promise<void> {
     if (!this.state) return
     const iso = toLocalIso(now)

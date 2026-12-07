@@ -95,6 +95,17 @@ describe('TimerStore', () => {
     expect(s.running).toBeNull()
   })
 
+  it('relink moves the running timer to a renamed case folder and persists it', async () => {
+    const s = await TimerStore.load(dir)
+    await s.start(A, T0)
+    const moved: CaseRef = { key: '/cases/A renamed', name: 'A renamed', locationPath: '/cases' }
+    await s.relink(B.key, moved) // not the running case: no-op
+    expect(s.running?.caseRef).toEqual(A)
+    await s.relink(A.key, moved)
+    expect(s.running).toEqual({ caseRef: moved, start: toLocalIso(T0), lastConfirmedAt: toLocalIso(T0) })
+    expect((await TimerStore.load(dir)).running?.caseRef).toEqual(moved)
+  })
+
   it('moves a corrupt file aside and starts not running', async () => {
     await fs.writeFile(path.join(dir, 'timer.json'), '{not json')
     const s = await TimerStore.load(dir)

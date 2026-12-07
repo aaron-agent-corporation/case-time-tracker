@@ -1,17 +1,92 @@
-import { app, BrowserWindow } from 'electron'
+import { app, dialog, shell, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
 import { join } from 'node:path'
+import { AppController } from './controller'
+import { registerIpc } from './ipc'
+import { AppTray } from './tray'
+import { startMonitors } from './monitors'
+import { getMainWindow, broadcast, sendToMain, sendToPrompt, setQuitting, showMainWindow } from './windows'
+import { OFFICE_FILE } from '../core/office'
+import { IPC } from '../shared/api'
 
-function createWindow(): void {
-  const win = new BrowserWindow({
-    width: 1000,
-    height: 720,
-    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true }
-  })
-  if (process.env['ELECTRON_RENDERER_URL']) win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  else win.loadFile(join(__dirname, '../renderer/index.html'))
+const openDialog = async (opts: OpenDialogOptions): Promise<string | null> => {
+  const win = getMainWindow()
+  const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+  return r.canceled ? null : (r.filePaths[0] ?? null)
 }
 
-app.whenReady().then(createWindow)
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+const saveDialog = async (opts: SaveDialogOptions): Promise<string | null> => {
+  const win = getMainWindow()
+  const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+  return r.canceled || !r.filePath ? null : r.filePath
+}
+
+async function main(): Promise<void> {
+  app.on('second-instance', () => showMainWindow())
+  // The app lives in the tray: closing the window doesn't quit.
+  app.on('window-all-closed', () => undefined)
+  await app.whenReady()
+
+  const ctl = await AppController.create({
+    userDataDir: app.getPath('userData'),
+    now: () => new Date(),
+    pickFolder: () => openDialog({ title: 'Add a case location', properties: ['openDirectory', 'createDirectory'] }),
+    pickOfficeFile: () =>
+      openDialog({
+        title: `Choose the office settings file (${OFFICE_FILE})`,
+        properties: ['openFile', 'showHiddenFiles'],
+        filters: [{ name: 'Office settings', extensions: ['json'] }]
+      }),
+    pickSavePath: (defaultName) =>
+      saveDialog({
+        title: 'Export My Time',
+        defaultPath: join(app.getPath('documents'), defaultName),
+        filters: [{ name: 'Excel workbook', extensions: ['xlsx'] }]
+      }),
+    trash: (p) => shell.trashItem(p),
+    // Only the installed app registers itself; a dev build would register the bare Electron binary.
+    setLoginItem: (on) => {
+      if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: on })
+    }
+  })
+
+  registerIpc(ctl)
+  ctl.onState((s) => broadcast(IPC.state, s))
+  ctl.onPrompt((p) => {
+    if (p.type === 'describe') {
+      sendToPrompt(IPC.prompt, p)
+    } else {
+      showMainWindow()
+      sendToMain(IPC.prompt, p)
+    }
+  })
+
+  showMainWindow()
+  try {
+    await ctl.init()
+  } catch (err) {
+    console.error('[main] startup failed', err)
+  }
+
+  const tray = new AppTray(ctl, {
+    openWindow: () => showMainWindow(),
+    quit: () => app.quit()
+  })
+  const stopMonitors = startMonitors(ctl, () => showMainWindow())
+
+  app.on('activate', () => showMainWindow())
+  app.on('before-quit', () => {
+    setQuitting()
+    stopMonitors()
+    tray.dispose()
+    ctl.dispose()
+  })
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  main().catch((err) => {
+    console.error('[main] fatal', err)
+    app.quit()
+  })
+}

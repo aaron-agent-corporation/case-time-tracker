@@ -1,0 +1,719 @@
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { AppController } from '../../src/main/controller'
+import { writeLedger, shouldRebuildOnRescan, LEDGER_FILE } from '../../src/core/ledger'
+import { findMovedCases } from '../../src/core/backup'
+import { EntryService } from '../../src/core/entryService'
+import { OFFICE_FILE, createOffice } from '../../src/core/office'
+import { toLocalIso } from '../../src/core/time'
+import type { Prompt } from '../../src/shared/api'
+
+vi.mock('../../src/core/ledger', async (orig) => {
+  const m = await orig<typeof import('../../src/core/ledger')>()
+  return {
+    ...m,
+    writeLedger: vi.fn(m.writeLedger),
+    cleanConflictedCopies: vi.fn(m.cleanConflictedCopies),
+    shouldRebuildOnRescan: vi.fn(m.shouldRebuildOnRescan)
+  }
+})
+vi.mock('../../src/core/backup', async (orig) => {
+  const m = await orig<typeof import('../../src/core/backup')>()
+  return { ...m, findMovedCases: vi.fn(m.findMovedCases) }
+})
+
+const MIN = 60_000
+const T0 = new Date(2026, 11, 7, 12, 0, 0).getTime() // local noon
+const iso = (ms: number) => toLocalIso(new Date(ms))
+const span = (startMs: number, mins: number, description = '') => ({
+  start: iso(startMs),
+  end: iso(startMs + mins * MIN),
+  description
+})
+
+let root: string
+let ud: string
+let loc: string
+let S: string // .../Clients/Smith
+let A: string // .../Clients/Adams
+let clock: number
+let picks: { folder: string | null; office: string | null; save: string | null }
+let trash: Mock<(p: string) => Promise<void>>
+let setLoginItem: Mock<(on: boolean) => void>
+let prompts: Prompt[]
+let ctl: AppController
+const others: AppController[] = []
+
+async function boot(dataDir = ud, sink: Prompt[] = prompts): Promise<AppController> {
+  const c = await AppController.create({
+    userDataDir: dataDir,
+    now: () => new Date(clock),
+    pickFolder: async () => picks.folder,
+    pickOfficeFile: async () => picks.office,
+    pickSavePath: async () => picks.save,
+    trash,
+    setLoginItem
+  })
+  c.onPrompt((p) => sink.push(p))
+  await c.init()
+  return c
+}
+
+/** Alice (AA) sets up first and adds the Clients location: she creates the office. */
+async function setupReviewer(): Promise<void> {
+  ctl = await boot()
+  await ctl.setupProfile('Alice Adams', 'aa')
+  picks.folder = loc
+  await ctl.addLocation()
+  await ctl.settle()
+}
+
+/** Bob (BB) on his own install joins the same location. */
+async function bootBob(sink: Prompt[] = []): Promise<AppController> {
+  const bob = await boot(join(root, 'ud-bob'), sink)
+  others.push(bob)
+  await bob.setupProfile('Bob Brown', 'BB')
+  picks.folder = loc
+  await bob.addLocation()
+  await bob.settle()
+  return bob
+}
+
+const caseRow = async (c: AppController, key: string) => (await c.getState()).cases.find((x) => x.key === key)
+const exists = (p: string) => fs.access(p).then(() => true, () => false)
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  root = await fs.mkdtemp(join(tmpdir(), 'ctl-'))
+  ud = join(root, 'ud')
+  loc = join(root, 'Clients')
+  S = join(loc, 'Smith')
+  A = join(loc, 'Adams')
+  await fs.mkdir(S, { recursive: true })
+  await fs.mkdir(A, { recursive: true })
+  clock = T0
+  picks = { folder: null, office: null, save: null }
+  trash = vi.fn(async (p: string) => fs.rm(p, { force: true }))
+  setLoginItem = vi.fn()
+  prompts = []
+  vi.mocked(writeLedger).mockClear()
+  vi.mocked(shouldRebuildOnRescan).mockClear()
+  vi.mocked(findMovedCases).mockClear()
+})
+
+afterEach(async () => {
+  for (const c of [ctl, ...others.splice(0)]) {
+    if (!c) continue
+    await c.settle()
+    c.dispose()
+  }
+  ctl = undefined as unknown as AppController
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+describe('profile, locations and the office file', () => {
+  it('first location with no office file creates one and makes the user a reviewer', async () => {
+    await setupReviewer()
+    const s = await ctl.getState()
+    expect(s.profile).toMatchObject({ name: 'Alice Adams', initials: 'AA' })
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+    expect(await exists(join(loc, OFFICE_FILE))).toBe(true)
+    expect(s.isReviewer).toBe(true)
+    expect(s.office?.reviewers).toEqual(['AA'])
+    expect(s.cases.map((c) => c.name).sort()).toEqual(['Adams', 'Smith'])
+    expect(s.cases.every((c) => c.available)).toBe(true)
+    expect(s.locations).toEqual([loc])
+  })
+
+  it('adding a location that already has an office file joins it (not a reviewer)', async () => {
+    await createOffice(loc, { name: 'Rita Reviewer', initials: 'RR' })
+    await setupReviewer()
+    const s = await ctl.getState()
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+    expect(s.isReviewer).toBe(false)
+    expect(s.office?.timekeepers.map((t) => t.initials).sort()).toEqual(['AA', 'RR'])
+  })
+
+  it('second install joins the first one\'s office', async () => {
+    await setupReviewer()
+    const bob = await bootBob()
+    const s = await bob.getState()
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+    expect(s.isReviewer).toBe(false)
+  })
+
+  it('initials taken in the office: addLocation rejects, keeps the location, and re-running setup joins', async () => {
+    await createOffice(loc, { name: 'Andy Apple', initials: 'AA' })
+    ctl = await boot()
+    await ctl.setupProfile('Alice Adams', 'AA')
+    picks.folder = loc
+    await expect(ctl.addLocation()).rejects.toThrow(/already used by Andy Apple/)
+    expect((await ctl.getState()).locations).toEqual([loc])
+    expect((await ctl.getState()).officeFilePath).toBeNull()
+    await ctl.setupProfile('Alice Adams', 'AL')
+    const s = await ctl.getState()
+    expect(s.profile?.initials).toBe('AL')
+    expect(s.officeFilePath).toBe(join(loc, OFFICE_FILE))
+  })
+
+  it('setupProfile validates input and cannot change the profile once an office is joined', async () => {
+    ctl = await boot()
+    await expect(ctl.setupProfile('  ', 'AA')).rejects.toThrow(/name/i)
+    await expect(ctl.setupProfile('Alice', 'A/B')).rejects.toThrow(/initials/i)
+    await ctl.setupProfile('Alice Adams', 'AA')
+    picks.folder = loc
+    await ctl.addLocation()
+    await expect(ctl.setupProfile('Alice Adams', 'AL')).rejects.toThrow(/already set up/i)
+  })
+
+  it('addLocation rejects duplicate, nested and containing paths', async () => {
+    await setupReviewer()
+    picks.folder = loc
+    await expect(ctl.addLocation()).rejects.toThrow(/already/i)
+    picks.folder = loc + '/'
+    await expect(ctl.addLocation()).rejects.toThrow(/already/i)
+    picks.folder = S
+    await expect(ctl.addLocation()).rejects.toThrow(/inside/i)
+    picks.folder = root
+    await expect(ctl.addLocation()).rejects.toThrow(/contains/i)
+    const other = join(root, 'Litigation')
+    await fs.mkdir(join(other, 'Jones'), { recursive: true })
+    picks.folder = other
+    await ctl.addLocation()
+    const s = await ctl.getState()
+    expect(s.locations).toEqual([loc, other])
+    expect(s.cases.map((c) => c.name).sort()).toEqual(['Adams', 'Jones', 'Smith'])
+  })
+
+  it('addLocation with a cancelled picker changes nothing', async () => {
+    ctl = await boot()
+    await ctl.addLocation()
+    expect((await ctl.getState()).locations).toEqual([])
+  })
+
+  it('removeLocation and setExcluded rescan the case list', async () => {
+    await setupReviewer()
+    await ctl.setExcluded(loc, 'Adams', true)
+    let s = await ctl.getState()
+    expect(s.cases.map((c) => c.name)).toEqual(['Smith'])
+    expect(s.folders).toContainEqual({ locationPath: loc, name: 'Adams', excluded: true })
+    await ctl.removeLocation(loc)
+    s = await ctl.getState()
+    expect(s.locations).toEqual([])
+    expect(s.cases).toEqual([])
+  })
+
+  it('chooseOfficeFile joins the picked office file and updates officeFilePath', async () => {
+    await setupReviewer()
+    const other = join(root, 'Other')
+    await fs.mkdir(other)
+    await createOffice(other, { name: 'Rita Reviewer', initials: 'RR' })
+    picks.office = join(other, OFFICE_FILE)
+    await ctl.chooseOfficeFile()
+    const s = await ctl.getState()
+    expect(s.officeFilePath).toBe(join(other, OFFICE_FILE))
+    expect(s.isReviewer).toBe(false)
+    expect(s.office?.timekeepers.map((t) => t.initials).sort()).toEqual(['AA', 'RR'])
+  })
+
+  it('chooseOfficeFile rejects a file that is not an office settings file; cancel is a no-op', async () => {
+    await setupReviewer()
+    const bad = join(root, 'notes.json')
+    await fs.writeFile(bad, '{}')
+    picks.office = bad
+    await expect(ctl.chooseOfficeFile()).rejects.toThrow(/\.timeledger-office\.json/)
+    picks.office = null
+    await ctl.chooseOfficeFile()
+    expect((await ctl.getState()).officeFilePath).toBe(join(loc, OFFICE_FILE))
+  })
+})
+
+describe('reviewer-only actions', () => {
+  it('a non-reviewer cannot see other timekeepers or change office settings', async () => {
+    await setupReviewer()
+    const bob = await bootBob()
+    const range = { from: '2026-12-01', to: '2026-12-31' }
+    await expect(bob.myTime({ ...range, timekeeper: 'everyone' })).rejects.toThrow(/only reviewers/i)
+    await expect(bob.myTime({ ...range, timekeeper: 'AA' })).rejects.toThrow(/only reviewers/i)
+    await expect(bob.myTime({ ...range, timekeeper: 'bb' })).resolves.toMatchObject({ billedMinutes: 0 })
+    await expect(bob.updateBilling({ incrementMinutes: 15, rounding: 'up', minimumMinutes: null })).rejects.toThrow(/reviewer/i)
+    await expect(bob.setReviewer('BB', true)).rejects.toThrow(/reviewer/i)
+    await expect(bob.rebuildAllLedgers()).rejects.toThrow(/reviewer/i)
+    await expect(ctl.myTime({ ...range, timekeeper: 'everyone' })).resolves.toBeTruthy()
+  })
+
+  it('setReviewer refuses to remove the last reviewer', async () => {
+    await setupReviewer()
+    await expect(ctl.setReviewer('AA', false)).rejects.toThrow(/last reviewer/i)
+    expect((await ctl.getState()).office?.reviewers).toEqual(['AA'])
+    await ctl.setReviewer('bb', true)
+    expect((await ctl.getState()).office?.reviewers).toEqual(['AA', 'BB'])
+    await ctl.setReviewer('AA', false)
+    const s = await ctl.getState()
+    expect(s.office?.reviewers).toEqual(['BB'])
+    expect(s.isReviewer).toBe(false)
+  })
+
+  it('updateBilling validates, saves to the office file and recalculates today', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 3 * 60 * MIN, 10)) // 10 min today -> 12 billed at 6-up
+    expect((await caseRow(ctl, S))?.todayMinutes).toBe(12)
+    await expect(ctl.updateBilling({ incrementMinutes: 0, rounding: 'up', minimumMinutes: null })).rejects.toThrow()
+    await ctl.updateBilling({ incrementMinutes: 15, rounding: 'up', minimumMinutes: null })
+    const s = await ctl.getState()
+    expect(s.office?.billing.incrementMinutes).toBe(15)
+    expect((await caseRow(ctl, S))?.todayMinutes).toBe(15)
+    const onDisk = JSON.parse(await fs.readFile(join(loc, OFFICE_FILE), 'utf8'))
+    expect(onDisk.billing.incrementMinutes).toBe(15)
+  })
+
+  it('rebuildAllLedgers writes every case ledger now', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.addManual(A, span(T0 - 60 * MIN, 30))
+    vi.mocked(writeLedger).mockClear()
+    await ctl.rebuildAllLedgers()
+    expect(vi.mocked(writeLedger).mock.calls.map((c) => c[0]).sort()).toEqual([A, S].sort())
+    expect(await exists(join(S, LEDGER_FILE))).toBe(true)
+  })
+})
+
+describe('timer', () => {
+  it('startTimer(B) while A runs saves A as an entry and emits a describe prompt for it', async () => {
+    await setupReviewer()
+    await ctl.startTimer(A)
+    clock += 10 * MIN
+    await ctl.startTimer(S)
+    expect(prompts).toEqual([
+      { type: 'describe', caseKey: A, entryId: expect.any(String), caseName: 'Adams', actualSeconds: 600 }
+    ])
+    const { entries } = await ctl.listEntries(A)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ id: (prompts[0] as { entryId: string }).entryId, description: '', canEdit: true })
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, display: 'Smith' })
+  })
+
+  it('setDescription updates the saved entry, keeping start and end', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 5 * MIN
+    await ctl.stopTimer()
+    const p = prompts[0] as Extract<Prompt, { type: 'describe' }>
+    await ctl.setDescription(p.caseKey, p.entryId, 'Drafted motion')
+    const [e] = (await ctl.listEntries(S)).entries
+    expect(e).toMatchObject({ description: 'Drafted motion', start: iso(T0), end: iso(T0 + 5 * MIN) })
+    expect(await ctl.history(S, e.id)).toHaveLength(2)
+  })
+
+  it('spans under a minute are not saved and no prompt is shown', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 30_000
+    await ctl.stopTimer()
+    expect(prompts).toEqual([])
+    expect((await ctl.listEntries(S)).entries).toEqual([])
+  })
+
+  it('serializes timer operations: two overlapping stops save one entry', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    await Promise.all([ctl.stopTimer(), ctl.stopTimer()])
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+    expect(prompts.filter((p) => p.type === 'describe')).toHaveLength(1)
+  })
+
+  it('cannot start a case whose folder is unavailable', async () => {
+    await setupReviewer()
+    await expect(ctl.startTimer(join(loc, 'Nope'))).rejects.toThrow()
+  })
+
+  it('todayMinutes is this user\'s billed minutes today on the case', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 3 * 60 * MIN, 10)) // today: 12
+    await ctl.addManual(S, span(T0 - 2 * 60 * MIN, 6)) // today: 6
+    await ctl.addManual(S, span(T0 - 24 * 60 * MIN, 30)) // yesterday
+    const bob = await bootBob()
+    await bob.addManual(S, span(T0 - 60 * MIN, 60)) // Bob's time is not Alice's
+    await ctl.refresh()
+    expect((await caseRow(ctl, S))?.todayMinutes).toBe(18)
+    expect((await caseRow(ctl, A))?.todayMinutes).toBe(0)
+    expect((await caseRow(bob, S))?.todayMinutes).toBe(60)
+  })
+
+  it('orders recently used cases first', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 10))
+    expect((await ctl.getState()).cases.map((c) => c.name)).toEqual(['Smith', 'Adams'])
+    expect(ctl.recentCases(5).map((c) => c.name)).toEqual(['Smith'])
+  })
+})
+
+describe('forgotten timers', () => {
+  it('on startup a persisted timer past the limit emits ask-end-time before anything else', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 4 * 60 * MIN
+    prompts = []
+    ctl = await boot()
+    expect(prompts[0]).toEqual({ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) })
+    await expect(ctl.startTimer(A)).rejects.toThrow(/end time/i)
+    await expect(ctl.stopTimer()).rejects.toThrow(/end time/i)
+    await ctl.answerEndTime(iso(T0 + 2 * 60 * MIN))
+    const s = await ctl.getState()
+    expect(s.running).toBeNull()
+    const { entries } = await ctl.listEntries(S)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ start: iso(T0), end: iso(T0 + 2 * 60 * MIN), actualSeconds: 7200 })
+    expect(prompts[1]).toMatchObject({ type: 'describe', caseKey: S, actualSeconds: 7200 })
+  })
+
+  it('answerEndTime("discard") stops without saving', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 5 * 60 * MIN
+    ctl = await boot()
+    await ctl.answerEndTime('discard')
+    expect((await ctl.getState()).running).toBeNull()
+    expect((await ctl.listEntries(S)).entries).toEqual([])
+    await ctl.startTimer(A) // unblocked
+  })
+
+  it('answerEndTime rejects an end before the start or in the future', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 5 * 60 * MIN
+    ctl = await boot()
+    await expect(ctl.answerEndTime(iso(T0 - MIN))).rejects.toThrow()
+    await expect(ctl.answerEndTime(iso(clock + MIN))).rejects.toThrow()
+    expect((await ctl.getState()).running).not.toBeNull()
+  })
+
+  it('a persisted timer within the limit keeps running after restart', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    await ctl.settle()
+    ctl.dispose()
+    clock += 60 * MIN
+    prompts = []
+    ctl = await boot()
+    expect(prompts).toEqual([])
+    expect((await ctl.getState()).running?.caseRef.key).toBe(S)
+  })
+
+  it('long-running check prompts once per confirmation; still-working confirms; endAt stops', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 179 * MIN
+    expect(await ctl.checkLongRunning()).toBe(false)
+    clock += 2 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    expect(prompts).toEqual([{ type: 'long-running', caseName: 'Smith', start: iso(T0) }])
+    expect(await ctl.checkLongRunning()).toBe(false) // not repeated every minute
+    await ctl.answerLongRunning('still-working')
+    expect((await ctl.getState()).running?.lastConfirmedAt).toBe(iso(clock))
+    clock += 181 * MIN
+    expect(await ctl.checkLongRunning()).toBe(true)
+    await ctl.answerLongRunning({ endAt: iso(T0 + 3 * 60 * MIN) })
+    expect((await ctl.getState()).running).toBeNull()
+    expect((await ctl.listEntries(S)).entries[0]).toMatchObject({ actualSeconds: 3 * 3600 })
+  })
+
+  it('after wake, a timer past the limit asks for the end time', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 200 * MIN
+    expect(await ctl.checkLongRunning({ afterWake: true })).toBe(true)
+    expect(prompts).toEqual([{ type: 'ask-end-time', caseName: 'Smith', start: iso(T0) }])
+  })
+})
+
+describe('idle', () => {
+  async function goIdle() {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(16 * 60) // idle since T0+4min
+    expect(prompts).toEqual([])
+    clock += 10 * MIN
+    await ctl.idleTick(3) // back
+    expect(prompts).toEqual([{ type: 'idle', caseName: 'Smith', idleStartedAt: iso(T0 + 4 * MIN), idleMinutes: 26 }])
+  }
+
+  it('idle below the limit never prompts', async () => {
+    await setupReviewer()
+    await ctl.startTimer(S)
+    clock += 20 * MIN
+    await ctl.idleTick(14 * 60)
+    await ctl.idleTick(2)
+    expect(prompts).toEqual([])
+  })
+
+  it('stop-at-idle saves start..idle start and stops', async () => {
+    await goIdle()
+    await ctl.answerIdle('stop-at-idle')
+    expect((await ctl.getState()).running).toBeNull()
+    expect((await ctl.listEntries(S)).entries[0]).toMatchObject({ start: iso(T0), end: iso(T0 + 4 * MIN) })
+    expect(prompts[1]).toMatchObject({ type: 'describe', caseKey: S, actualSeconds: 240 })
+  })
+
+  it('discard-idle saves start..idle start and restarts now', async () => {
+    await goIdle()
+    await ctl.answerIdle('discard-idle')
+    expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(clock) })
+    expect((await ctl.listEntries(S)).entries).toHaveLength(1)
+  })
+
+  it('keep leaves the timer untouched', async () => {
+    await goIdle()
+    await ctl.answerIdle('keep')
+    expect((await ctl.getState()).running).toMatchObject({ start: iso(T0) })
+    expect((await ctl.listEntries(S)).entries).toEqual([])
+  })
+})
+
+describe('ledger rebuild', () => {
+  it('rebuilds the ledger 3 s after the last change to a case', async () => {
+    await setupReviewer()
+    vi.mocked(writeLedger).mockClear()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    vi.advanceTimersByTime(2000)
+    await ctl.addManual(S, span(T0 - 30 * MIN, 10))
+    vi.advanceTimersByTime(2999)
+    await ctl.settle()
+    expect(writeLedger).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    await ctl.settle()
+    expect(writeLedger).toHaveBeenCalledTimes(1)
+    expect(writeLedger).toHaveBeenCalledWith(S, 'Smith', { incrementMinutes: 6, rounding: 'up', minimumMinutes: null }, expect.any(Date))
+    expect(await exists(join(S, LEDGER_FILE))).toBe(true)
+  })
+
+  it('locked ledger: case shows in ledgerWaiting and is retried every 30 s until written', async () => {
+    await setupReviewer()
+    vi.mocked(writeLedger).mockClear()
+    vi.mocked(writeLedger).mockResolvedValueOnce('locked').mockResolvedValueOnce('locked')
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    expect((await ctl.getState()).ledgerWaiting).toEqual(['Smith'])
+    vi.advanceTimersByTime(30_000)
+    await ctl.settle()
+    expect(writeLedger).toHaveBeenCalledTimes(2)
+    expect((await ctl.getState()).ledgerWaiting).toEqual(['Smith'])
+    vi.advanceTimersByTime(30_000)
+    await ctl.settle()
+    expect(writeLedger).toHaveBeenCalledTimes(3)
+    expect((await ctl.getState()).ledgerWaiting).toEqual([])
+    expect(await exists(join(S, LEDGER_FILE))).toBe(true)
+    vi.advanceTimersByTime(60_000)
+    await ctl.settle()
+    expect(writeLedger).toHaveBeenCalledTimes(3) // retry stopped
+  })
+})
+
+describe('rescan every 5 minutes', () => {
+  it('relinks a renamed case folder found by findMovedCases', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    const renamed = join(loc, 'Smith v. Jones')
+    await fs.rename(S, renamed)
+    vi.advanceTimersByTime(5 * 60_000)
+    await ctl.settle()
+    expect(findMovedCases).toHaveBeenCalled()
+    const s = await ctl.getState()
+    expect(s.cases.find((c) => c.key === S)).toBeUndefined()
+    expect(s.cases.find((c) => c.key === renamed)).toMatchObject({ name: 'Smith v. Jones', available: true, todayMinutes: 30 })
+    expect((await ctl.listEntries(renamed)).entries).toHaveLength(1)
+  })
+
+  it('relinks the running timer too, so its span is saved in the renamed folder', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.startTimer(S)
+    const renamed = join(loc, 'Smith v. Jones')
+    await fs.rename(S, renamed)
+    await ctl.refresh()
+    expect((await ctl.getState()).running?.caseRef.key).toBe(renamed)
+    clock += 10 * MIN
+    await ctl.stopTimer()
+    expect((await ctl.listEntries(renamed)).entries).toHaveLength(2)
+    expect((await ctl.getState()).pendingCount).toBe(0)
+  })
+
+  it('rebuilds a ledger that is more than 10 minutes behind its logs', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    const ledgerTime = new Date(clock - 30 * MIN)
+    const logTime = new Date(clock - 5 * MIN)
+    await fs.utimes(join(S, LEDGER_FILE), ledgerTime, ledgerTime)
+    const logDir = join(S, '.timeledger')
+    for (const f of await fs.readdir(logDir)) await fs.utimes(join(logDir, f), logTime, logTime)
+    vi.mocked(writeLedger).mockClear()
+    vi.advanceTimersByTime(5 * 60_000)
+    await ctl.settle()
+    expect(shouldRebuildOnRescan).toHaveBeenCalledWith(ledgerTime.getTime(), logTime.getTime(), clock)
+    expect(vi.mocked(writeLedger).mock.calls.map((c) => c[0])).toEqual([S])
+  })
+
+  it('removes conflicted copies of the ledger with the injected trash', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    const copy = join(S, "Time Ledger (Bob's conflicted copy).xlsx")
+    await fs.copyFile(join(S, LEDGER_FILE), copy)
+    await fs.writeFile(join(S, 'Time Ledger notes.xlsx'), 'not a ledger')
+    vi.advanceTimersByTime(5 * 60_000)
+    await ctl.settle()
+    expect(trash).toHaveBeenCalledWith(copy)
+    expect(trash).toHaveBeenCalledTimes(1)
+    expect(await exists(copy)).toBe(false)
+    expect(await exists(join(S, 'Time Ledger notes.xlsx'))).toBe(true)
+  })
+
+  it('flushes pending entries once the folder is reachable again', async () => {
+    await setupReviewer()
+    const away = join(root, 'away')
+    await fs.rename(S, away)
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    expect((await ctl.getState()).pendingCount).toBe(1)
+    await fs.rename(away, S)
+    const flush = vi.spyOn(EntryService.prototype, 'flushPending')
+    vi.advanceTimersByTime(5 * 60_000)
+    await ctl.settle()
+    expect(flush).toHaveBeenCalled()
+    expect((await ctl.getState()).pendingCount).toBe(0)
+    const logs = await fs.readdir(join(S, '.timeledger'))
+    expect(logs.some((n) => n.startsWith('log-AA-'))).toBe(true)
+  })
+
+  it('a case with backup entries whose folder is gone stays listed as unavailable', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await fs.rm(S, { recursive: true })
+    await ctl.refresh()
+    expect(await caseRow(ctl, S)).toMatchObject({ name: 'Smith', display: 'Smith', available: false, todayMinutes: 30 })
+    const listed = await ctl.listEntries(S)
+    expect(listed.fromBackupOnly).toBe(true)
+    expect(listed.entries).toHaveLength(1)
+    await expect(ctl.startTimer(S)).rejects.toThrow(/not available|can't be found/i)
+  })
+
+  it('an excluded folder with backup entries is hidden, not shown as unavailable', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.setExcluded(loc, 'Smith', true)
+    expect(await caseRow(ctl, S)).toBeUndefined()
+  })
+})
+
+describe('warnings', () => {
+  it('warns when local settings were recovered from corruption', async () => {
+    await fs.mkdir(ud, { recursive: true })
+    await fs.writeFile(join(ud, 'local-settings.json'), '{not json')
+    ctl = await boot()
+    const w = (await ctl.getState()).warnings
+    expect(w.some((m) => /settings/i.test(m) && m.includes(join(ud, 'local-settings.corrupt-')))).toBe(true)
+  })
+
+  it('warns when the saved timer was recovered from corruption', async () => {
+    await fs.mkdir(ud, { recursive: true })
+    await fs.writeFile(join(ud, 'timer.json'), '[[[')
+    ctl = await boot()
+    const w = (await ctl.getState()).warnings
+    expect(w.some((m) => /timer/i.test(m) && m.includes(join(ud, 'timer.corrupt-')))).toBe(true)
+  })
+
+  it('warns when the local backup was recovered from corruption', async () => {
+    await fs.mkdir(ud, { recursive: true })
+    await fs.writeFile(join(ud, 'backup.json'), 'nope')
+    ctl = await boot()
+    const w = (await ctl.getState()).warnings
+    expect(w.some((m) => /backup/i.test(m) && m.includes(join(ud, 'backup.corrupt-')))).toBe(true)
+  })
+
+  it('warns about other people\'s corrupt log files in a case', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await fs.writeFile(join(S, '.timeledger', 'log-BB-x.json'), '{oops')
+    await ctl.refresh()
+    const w = (await ctl.getState()).warnings
+    expect(w.some((m) => m.includes('Smith') && m.includes('log-BB-x.json'))).toBe(true)
+  })
+
+  it('office file unreachable: officeStale, last known settings, and a warning', async () => {
+    await setupReviewer()
+    await ctl.updateBilling({ incrementMinutes: 15, rounding: 'nearest', minimumMinutes: null })
+    await fs.rm(join(loc, OFFICE_FILE))
+    await ctl.refresh()
+    const s = await ctl.getState()
+    expect(s.officeStale).toBe(true)
+    expect(s.office?.billing.incrementMinutes).toBe(15)
+    expect(s.warnings.some((m) => m.includes(join(loc, OFFICE_FILE)))).toBe(true)
+    await createOffice(loc, { name: 'Alice Adams', initials: 'AA' })
+    await ctl.refresh()
+    expect((await ctl.getState()).officeStale).toBe(false)
+  })
+
+  it('office cache survives a restart while the office file is unreachable', async () => {
+    await setupReviewer()
+    await fs.rm(join(loc, OFFICE_FILE))
+    ctl.dispose()
+    ctl = await boot()
+    const s = await ctl.getState()
+    expect(s.officeStale).toBe(true)
+    expect(s.isReviewer).toBe(true)
+  })
+})
+
+describe('my time, export and prefs', () => {
+  it('exportMyTime writes to the picked path, or returns null when cancelled', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    const q = { from: '2026-12-01', to: '2026-12-31', timekeeper: 'AA' }
+    expect((await ctl.myTime(q)).billedMinutes).toBe(30)
+    expect(await ctl.exportMyTime(q)).toBeNull()
+    picks.save = join(root, 'mine.xlsx')
+    expect(await ctl.exportMyTime(q)).toBe(picks.save)
+    expect(await exists(picks.save)).toBe(true)
+  })
+
+  it('setLocalPrefs saves prefs and applies launch at login', async () => {
+    ctl = await boot()
+    expect(setLoginItem).toHaveBeenCalledWith(false)
+    await ctl.setLocalPrefs({ idleMinutes: 10, launchAtLogin: true })
+    expect(setLoginItem).toHaveBeenLastCalledWith(true)
+    expect((await ctl.getState()).prefs).toEqual({ longRunningMinutes: 180, idleMinutes: 10, launchAtLogin: true })
+    await expect(ctl.setLocalPrefs({ longRunningMinutes: 0 })).rejects.toThrow()
+    ctl.dispose()
+    ctl = await boot()
+    expect((await ctl.getState()).prefs.idleMinutes).toBe(10)
+  })
+
+  it('emits state to subscribers after changes', async () => {
+    ctl = await boot()
+    const seen: string[] = []
+    const off = ctl.onState((s) => seen.push(s.profile?.initials ?? '-'))
+    await ctl.setupProfile('Alice Adams', 'AA')
+    off()
+    await ctl.setLocalPrefs({ idleMinutes: 5 })
+    expect(seen).toContain('AA')
+    expect(seen.length).toBeGreaterThan(0)
+    const n = seen.length
+    await ctl.setLocalPrefs({ idleMinutes: 6 })
+    expect(seen.length).toBe(n)
+  })
+})
