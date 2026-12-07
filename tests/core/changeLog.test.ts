@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
-  appendRecords, readCaseLogs, resolveEntries, entryHistory, logFileName, OwnLogCorruptError, type LogRecord
+  appendRecords, readCaseLogs, resolveEntries, entryHistory, logFileName, OwnLogCorruptError, hideFolder, type LogRecord
 } from '../../src/core/changeLog'
 import type { Profile } from '../../src/core/types'
 
@@ -35,6 +35,30 @@ describe('appendRecords', () => {
     await fs.writeFile(p, '{bad')
     await expect(appendRecords(dir, A, [create('2026-12-06T10:00:00-05:00')])).rejects.toBeInstanceOf(OwnLogCorruptError)
     expect(await fs.readFile(p, 'utf8')).toBe('{bad')
+  })
+})
+
+describe('hideFolder (I3)', () => {
+  it('runs attrib +h on Windows only', async () => {
+    const run = vi.fn(async () => undefined)
+    await hideFolder('C:\\Cases\\Smith\\.timeledger', 'win32', run)
+    expect(run).toHaveBeenCalledWith('attrib', ['+h', 'C:\\Cases\\Smith\\.timeledger'])
+    run.mockClear()
+    await hideFolder('/cases/Smith/.timeledger', 'darwin', run)
+    expect(run).not.toHaveBeenCalled()
+  })
+  it('ignores a failure (logged), so writing the log goes on', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(hideFolder('X:\\.timeledger', 'win32', async () => { throw new Error('no attrib') })).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+  it('appendRecords hides a newly created .timeledger (via the platform hook)', async () => {
+    const run = vi.fn(async () => undefined)
+    await appendRecords(dir, A, [create('2026-12-06T10:00:00-05:00')], { platform: 'win32', run })
+    await appendRecords(dir, A, [create('2026-12-06T11:00:00-05:00', 'e2')], { platform: 'win32', run })
+    expect(run).toHaveBeenCalledTimes(1) // only when the folder is created
+    expect(run).toHaveBeenCalledWith('attrib', ['+h', join(dir, '.timeledger')])
   })
 })
 

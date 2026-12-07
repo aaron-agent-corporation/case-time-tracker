@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import { execFile } from 'node:child_process'
 import type { Actor, Entry, EntryValues, Iso, Profile } from './types'
 import { readJson, writeJsonAtomic } from './jsonFile'
 import { actualSeconds } from './rounding'
@@ -27,17 +28,63 @@ export class OwnLogCorruptError extends Error {
 
 export const logFileName = (p: Profile) => `log-${p.initials}-${p.installId}.json`
 
-const logDir = (caseDir: string) => join(caseDir, '.timeledger')
+export const logDir = (caseDir: string) => join(caseDir, '.timeledger')
 
-export async function appendRecords(caseDir: string, profile: Profile, recs: LogRecord[]): Promise<void> {
+export type RunCommand = (cmd: string, args: string[]) => Promise<unknown>
+export interface HideOptions {
+  platform?: NodeJS.Platform
+  run?: RunCommand
+}
+
+const runCommand: RunCommand = (cmd, args) =>
+  new Promise((resolve, reject) =>
+    execFile(cmd, args, { windowsHide: true }, (err) => (err ? reject(err) : resolve(undefined)))
+  )
+
+/** Windows doesn't treat dot-folders as hidden: mark `.timeledger` hidden there. A failure is logged and ignored. */
+export async function hideFolder(dir: string, platform: NodeJS.Platform = process.platform, run: RunCommand = runCommand): Promise<void> {
+  if (platform !== 'win32') return
+  try {
+    await run('attrib', ['+h', dir])
+  } catch (err) {
+    console.warn(`[timeledger] could not mark ${dir} hidden`, err)
+  }
+}
+
+/** Creates the case's `.timeledger` folder if needed (hidden on Windows) and returns its path. */
+export async function ensureLogDir(caseDir: string, opts: HideOptions = {}): Promise<string> {
   const dir = logDir(caseDir)
-  await fs.mkdir(dir, { recursive: true })
+  const created = await fs.mkdir(dir, { recursive: true })
+  if (created !== undefined) await hideFolder(dir, opts.platform, opts.run)
+  return dir
+}
+
+/** A log file's content if it has the expected shape, else null (treated as corrupt). */
+export function parseLogFile(v: unknown): LogFile | null {
+  const f = v as LogFile
+  if (!f || typeof f !== 'object' || typeof f.installId !== 'string' || !Array.isArray(f.records)) return null
+  return f
+}
+
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical)
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]))
+  }
+  return v
+}
+/** Identity of a record for de-duplication (deep equality, independent of key order). */
+export const recordKey = (r: LogRecord): string => JSON.stringify(canonical(r))
+
+export async function appendRecords(caseDir: string, profile: Profile, recs: LogRecord[], opts: HideOptions = {}): Promise<void> {
+  const dir = await ensureLogDir(caseDir, opts)
   const path = join(dir, logFileName(profile))
   const existing = await readJson<LogFile>(path)
   let records: LogRecord[] = []
   if (existing.ok) {
-    if (!Array.isArray(existing.value?.records)) throw new OwnLogCorruptError(path)
-    records = existing.value.records
+    const file = parseLogFile(existing.value)
+    if (!file) throw new OwnLogCorruptError(path)
+    records = file.records
   } else if (existing.reason === 'corrupt') {
     throw new OwnLogCorruptError(path)
   }
@@ -67,8 +114,8 @@ export async function readCaseLogs(caseDir: string): Promise<{ files: LogFiles; 
       if (r.reason === 'corrupt') corrupt.push(name)
       continue
     }
-    const v = r.value
-    if (!v || typeof v.installId !== 'string' || !Array.isArray(v.records)) {
+    const v = parseLogFile(r.value)
+    if (!v) {
       corrupt.push(name)
       continue
     }

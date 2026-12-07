@@ -1,11 +1,10 @@
 import { promises as fs } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
-import { writeJsonAtomic } from './jsonFile'
+import { readJson, writeJsonAtomic } from './jsonFile'
 import type { CaseRef, Entry, EntryValues, OfficeSettings, Profile } from './types'
 import {
-  appendRecords, entryHistory, logFileName, OwnLogCorruptError, readCaseLogs, resolveEntries,
+  ensureLogDir, entryHistory, logDir, logFileName, parseLogFile, readCaseLogs, recordKey, resolveEntries,
   type LogFile, type LogFiles, type LogRecord
 } from './changeLog'
 import { canEdit } from './permissions'
@@ -42,7 +41,12 @@ export interface EntryServiceDeps {
 }
 
 const isFsError = (e: unknown) => typeof (e as { code?: unknown })?.code === 'string'
-const sameRecord = (a: LogRecord, b: LogRecord) => isDeepStrictEqual(a, b)
+
+/** `base` plus every record of `extra` not already in it (deep equality), keeping order. */
+function union(base: LogRecord[], extra: LogRecord[]): LogRecord[] {
+  const have = new Set(base.map(recordKey))
+  return [...base, ...extra.filter((r) => !have.has(recordKey(r)))]
+}
 
 export class EntryService {
   private chain: Promise<void> = Promise.resolve()
@@ -88,11 +92,15 @@ export class EntryService {
     return entryHistory((await this.load(c)).files, id)
   }
 
-  /** Writes every pending record to its case folder. Returns how many records remain pending. */
+  /**
+   * Writes every pending record to its case folder, and restores this install's log in any reachable case
+   * where it went missing or is short. Returns how many records remain pending.
+   */
   async flushPending(): Promise<number> {
     return this.locked(async () => {
       const cases = new Map<string, string>()
       for (const p of this.d.backup.pending()) cases.set(p.caseKey, p.caseName)
+      for (const key of this.d.backup.caseKeys()) if (!cases.has(key)) cases.set(key, basename(key))
       for (const [key, name] of cases) await this.writeCase({ key, name, locationPath: dirname(key) })
       return this.d.backup.pending().length
     })
@@ -124,51 +132,46 @@ export class EntryService {
   }
 
   /**
-   * Writes the case's still-pending records (original order). Must run inside `locked`.
-   * Filesystem errors leave the records pending; other errors propagate.
+   * Brings this install's log in the case folder up to date with the backup: appends the pending records and
+   * restores any synced record the log lacks (the log or `.timeledger/` was deleted, or a sync tool rolled the
+   * file back). A corrupt log is first copied aside, then rebuilt from the backup. Records already in the log
+   * are kept even if the backup lacks them. The write is atomic, so a failure leaves the old file in place.
+   * Must run inside `locked`. Filesystem errors leave records pending; other errors propagate.
    */
   private async writeCase(c: CaseRef): Promise<void> {
-    const recs = this.d.backup.pending().filter((p) => p.caseKey === c.key).map((p) => p.record)
-    if (recs.length === 0) return
+    const all = this.d.backup.recordsFor(c.key)
+    if (all.length === 0) return
+    let wrote = false
     try {
       await this.requireFolder(c)
-      try {
-        await appendRecords(c.key, this.d.profile, recs)
-        await this.d.backup.markSynced(c.key, recs)
-      } catch (e) {
-        if (!(e instanceof OwnLogCorruptError)) throw e
-        await this.recover(c, e.path)
+      const path = join(logDir(c.key), logFileName(this.d.profile))
+      const cur = await readJson<LogFile>(path)
+      const parsed = cur.ok ? parseLogFile(cur.value) : null
+      if ((cur.ok && !parsed) || (!cur.ok && cur.reason === 'corrupt')) await this.copyAside(path)
+      const base = parsed?.records ?? []
+      const next = union(base, all)
+      if (next.length > base.length) {
+        await ensureLogDir(c.key)
+        const file: LogFile = { version: 1, installId: this.d.profile.installId, owner: this.actor, records: next }
+        await writeJsonAtomic(path, file)
+        wrote = true
       }
+      await this.d.backup.markSynced(c.key, all)
     } catch (e) {
-      if (isFsError(e)) return
-      throw e
+      if (!isFsError(e)) throw e
     }
-    this.d.onCaseChanged(c)
+    if (wrote) this.d.onCaseChanged(c)
   }
 
-  /**
-   * Copy the corrupt own log aside, then atomically replace it with a log rebuilt from the backup.
-   * If the rebuild fails the corrupt file is still in place, so nothing is lost and the next write retries.
-   */
-  private async recover(c: CaseRef, corruptPath: string): Promise<void> {
+  /** Keeps a copy of an unreadable own log next to it before it is rebuilt, so nothing in it is lost. */
+  private async copyAside(path: string): Promise<void> {
     const ts = this.d.now().toISOString().replace(/[:.]/g, '-')
-    const aside = join(dirname(corruptPath), logFileName(this.d.profile).replace(/\.json$/, `.corrupt-${ts}.json`))
-    await fs.copyFile(corruptPath, aside)
-    const all = this.d.backup.recordsFor(c.key)
-    const file: LogFile = {
-      version: 1,
-      installId: this.d.profile.installId,
-      owner: this.actor,
-      records: all
-    }
-    await writeJsonAtomic(corruptPath, file)
-    await this.d.backup.markSynced(c.key, all)
+    await fs.copyFile(path, path.replace(/\.json$/, `.corrupt-${ts}.json`))
   }
 
   /** Case logs (plus this install's still-pending records), or the backup alone when unreachable. */
   private async load(c: CaseRef): Promise<{ files: LogFiles; fromBackupOnly: boolean }> {
     const own = this.d.profile.installId
-    const pending = this.d.backup.pending().filter((p) => p.caseKey === c.key).map((p) => p.record)
     let files: LogFiles
     let fromBackupOnly = false
     let ownCorrupt = false
@@ -182,10 +185,10 @@ export class EntryService {
       files = []
       fromBackupOnly = true
     }
-    const mine = files.find((f) => f.installId === own)
-    const base = fromBackupOnly || ownCorrupt ? this.d.backup.recordsFor(c.key) : [...(mine?.records ?? [])]
-    const merged = [...base]
-    if (!fromBackupOnly) for (const r of pending) if (!merged.some((m) => sameRecord(m, r))) merged.push(r)
+    const mine = fromBackupOnly || ownCorrupt ? undefined : files.find((f) => f.installId === own)
+    // This install's records: its log plus anything in the backup the log lacks (pending, or a log that went
+    // missing or is short), so nothing this install recorded ever disappears from view.
+    const merged = union(mine?.records ?? [], this.d.backup.recordsFor(c.key))
     return {
       files: [...files.filter((f) => f.installId !== own), { installId: own, records: merged }],
       fromBackupOnly

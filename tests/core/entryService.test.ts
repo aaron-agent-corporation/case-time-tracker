@@ -7,13 +7,14 @@ import { LocalBackup } from '../../src/core/backup'
 import { appendRecords, logFileName, type LogRecord } from '../../src/core/changeLog'
 import type { CaseRef, OfficeSettings, Profile } from '../../src/core/types'
 
-const io = vi.hoisted(() => ({ failLogWrites: false }))
+const io = vi.hoisted(() => ({ failLogWrites: false, failBackupWrites: false }))
 vi.mock('../../src/core/jsonFile', async (orig) => {
   const m = await orig<typeof import('../../src/core/jsonFile')>()
   return {
     ...m,
     writeJsonAtomic: async (path: string, data: unknown) => {
       if (io.failLogWrites && /log-AA-inst-a\.json$/.test(path)) throw Object.assign(new Error('boom'), { code: 'EIO' })
+      if (io.failBackupWrites && /backup\.json$/.test(path)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
       return m.writeJsonAtomic(path, data)
     }
   }
@@ -51,7 +52,7 @@ async function setup(profile: Profile, caseExists = true) {
 const logPath = (p: Profile) => join(c?.key, '.timeledger', logFileName(p))
 const readLog = async (p: Profile) => JSON.parse(await fs.readFile(logPath(p), 'utf8')).records as LogRecord[]
 
-beforeEach(async () => { io.failLogWrites = false; dir = await fs.mkdtemp(join(tmpdir(), 'es-')); tick = 0 })
+beforeEach(async () => { io.failLogWrites = false; io.failBackupWrites = false; dir = await fs.mkdtemp(join(tmpdir(), 'es-')); tick = 0 })
 afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
 describe('create', () => {
@@ -252,6 +253,63 @@ describe('corrupt own log', () => {
     io.failLogWrites = false
     expect(await svc.flushPending()).toBe(0)
     expect((await readLog(A)).map((r) => r.entryId)).toEqual([e1.id, e2.id])
+  })
+})
+
+describe('markSynced failing after the append (M3)', () => {
+  it('still notifies the case change; the records stay pending and are never appended twice', async () => {
+    const { svc, backup } = await setup(A)
+    const e1 = await svc.create(c, vals('one'))
+    onChanged.mockClear()
+    // The next create: its backup add succeeds, then the append succeeds, then the markSynced save fails.
+    const add = backup.add.bind(backup)
+    vi.spyOn(backup, 'add').mockImplementationOnce(async (cr, r) => {
+      await add(cr, r)
+      io.failBackupWrites = true
+    })
+    const e2 = await svc.create(c, vals('two', '10:00', '11:00')).catch(() => null)
+    io.failBackupWrites = false
+    expect((await readLog(A)).map((r) => r.entryId)).toEqual([e1.id, e2?.id ?? expect.any(String)])
+    expect(onChanged).toHaveBeenCalledWith(c)
+    expect(backup.pending()).toHaveLength(1)
+    expect(await svc.flushPending()).toBe(0)
+    expect(await readLog(A)).toHaveLength(2) // not duplicated
+  })
+})
+
+describe('missing or short own log (I3)', () => {
+  it('a deleted .timeledger is restored from the backup with the full history on the next write', async () => {
+    const { svc, backup } = await setup(A)
+    const e1 = await svc.create(c, vals('one'))
+    const e2 = await svc.create(c, vals('two', '10:00', '11:00'))
+    await fs.rm(join(c.key, '.timeledger'), { recursive: true })
+    expect((await svc.list(c)).entries.map((e) => e.description).sort()).toEqual(['one', 'two']) // shown from the backup meanwhile
+    const e3 = await svc.create(c, vals('three', '11:00', '12:00'))
+    expect((await readLog(A)).map((r) => r.entryId)).toEqual([e1.id, e2.id, e3.id])
+    expect(backup.pending()).toEqual([])
+    expect((await svc.list(c)).entries.map((e) => e.description).sort()).toEqual(['one', 'three', 'two'])
+  })
+
+  it('an own log holding fewer of this install\'s records than the backup is completed, keeping its own records', async () => {
+    const { svc } = await setup(A)
+    const e1 = await svc.create(c, vals('one'))
+    const e2 = await svc.create(c, vals('two', '10:00', '11:00'))
+    // A sync tool rolled the file back to an older version that only has e1.
+    const file = JSON.parse(await fs.readFile(logPath(A), 'utf8'))
+    file.records = file.records.slice(0, 1)
+    await fs.writeFile(logPath(A), JSON.stringify(file))
+    await svc.update(c, e1.id, vals('one-b'))
+    expect((await readLog(A)).map((r) => [r.kind, r.entryId])).toEqual([['create', e1.id], ['create', e2.id], ['update', e1.id]])
+  })
+
+  it('flushPending also restores a missing own log for a case with nothing pending', async () => {
+    const { svc } = await setup(A)
+    const e1 = await svc.create(c, vals('one'))
+    await fs.rm(join(c.key, '.timeledger'), { recursive: true })
+    onChanged.mockClear()
+    await svc.flushPending()
+    expect((await readLog(A)).map((r) => r.entryId)).toEqual([e1.id])
+    expect(onChanged).toHaveBeenCalledWith(c) // the restored case's ledger is rebuilt, under its own name
   })
 })
 
