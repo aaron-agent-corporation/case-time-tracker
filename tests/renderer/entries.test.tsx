@@ -42,6 +42,15 @@ describe('EntryForm', () => {
     expect(v.description).toBe('Call')
   })
 
+  it('keeps original start and end exactly when only the description changes', async () => {
+    const onSubmit = vi.fn()
+    const initial = { start: '2026-12-06T09:00:25-05:00', end: '2026-12-06T09:07:50-05:00', description: 'old' }
+    render(<EntryForm initial={initial} submitLabel="Save" onSubmit={onSubmit} onCancel={() => {}} />)
+    await userEvent.type(screen.getByLabelText(/description/i), ' more')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSubmit).toHaveBeenCalledWith({ ...initial, description: 'old more' })
+  })
+
   it('shows a rejected submit as an error', async () => {
     render(<EntryForm submitLabel="Save" onSubmit={async () => { throw new Error('Not allowed.') }} onCancel={() => {}}
       initial={{ start: '2026-12-06T09:00:00-05:00', end: '2026-12-06T10:00:00-05:00', description: '' }} />)

@@ -21,8 +21,10 @@ export function EntryForm({ initial, submitLabel, onSubmit, onCancel }: Props) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const s = partsToIso(start)
-    const en = partsToIso(end)
+    // Untouched fields keep the original ISO string, so a description-only edit never alters times (seconds included).
+    const same = (a: DateTimeParts, b: string | undefined) => !!b && a.date === isoToParts(b).date && a.time === isoToParts(b).time
+    const s = initial && same(start, initial.start) ? initial.start : partsToIso(start)
+    const en = initial && same(end, initial.end) ? initial.end : partsToIso(end)
     if (!s || !en) return setError('Enter a start and an end date and time.')
     if (Date.parse(en) <= Date.parse(s)) return setError('The end time must be after the start time.')
     setError(null)
