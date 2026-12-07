@@ -137,6 +137,20 @@ describe('writeLedger', () => {
     expect(await writeLedger(dir, 'X', rule, new Date())).toBe('locked')
     expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger'])
   })
+  it('a permission error is unwritable, not locked (M7)', async () => {
+    await seed()
+    vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('unwritable')
+    expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger'])
+  })
+  it('EPERM means locked only on Windows, where Excel\'s lock surfaces that way (M7)', async () => {
+    await seed()
+    const eperm = () => Object.assign(new Error('not permitted'), { code: 'EPERM' })
+    vi.spyOn(fs, 'rename').mockRejectedValueOnce(eperm()).mockRejectedValueOnce(eperm())
+    expect(await writeLedger(dir, 'X', rule, new Date(), { platform: 'win32' })).toBe('locked')
+    expect(await writeLedger(dir, 'X', rule, new Date(), { platform: 'darwin' })).toBe('unwritable')
+    expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger'])
+  })
   it('rethrows other rename errors and cleans the temp file', async () => {
     await seed()
     vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('boom'), { code: 'EIO' }))

@@ -813,6 +813,31 @@ describe('ledger rebuild', () => {
   })
 })
 
+describe('a ledger the folder permissions forbid (M7)', () => {
+  it('warns naming the case, is not retried every 30 s, and clears once a write succeeds', async () => {
+    await setupReviewer()
+    vi.mocked(writeLedger).mockClear()
+    vi.mocked(writeLedger).mockResolvedValueOnce('unwritable')
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    let s = await ctl.getState()
+    expect(s.ledgerWaiting).toEqual([])
+    expect(s.warnings).toContainEqual(expect.stringMatching(/can't write the time ledger for "Smith".*check .*folder permissions/i))
+    vi.advanceTimersByTime(120_000)
+    await ctl.settle()
+    expect(writeLedger).toHaveBeenCalledTimes(1) // no 30 s retry loop
+    await ctl.addManual(S, span(T0 - 30 * MIN, 6))
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    s = await ctl.getState()
+    expect(writeLedger).toHaveBeenCalledTimes(2)
+    expect(s.warnings.filter((w) => /time ledger for "Smith"/.test(w))).toEqual([])
+  })
+})
+
 describe('unreadable logs never produce a partial ledger (I2)', () => {
   const readCells = async () => {
     const wb = new ExcelJS.Workbook()

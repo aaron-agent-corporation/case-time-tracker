@@ -58,7 +58,17 @@ export function ledgerRows(entries: Entry[], billing: BillingRule): LedgerRow[] 
   return [...entries].sort(byStart).map((e) => ledgerRow(e, billing))
 }
 
-const isLockError = (err: unknown) => ['EBUSY', 'EPERM', 'EACCES'].includes((err as NodeJS.ErrnoException)?.code ?? '')
+/**
+ * Why writing the ledger failed, when it's not a bug: 'locked' when the file is open in another program
+ * (EBUSY; on Windows, Excel's lock surfaces as EPERM), worth retrying soon; 'unwritable' when the folder's
+ * permissions forbid it (EACCES, EROFS, EPERM elsewhere), which retrying won't fix.
+ */
+export function classifyWriteError(err: unknown, platform: NodeJS.Platform = process.platform): 'locked' | 'unwritable' | null {
+  const code = (err as NodeJS.ErrnoException)?.code
+  if (code === 'EBUSY' || (code === 'EPERM' && platform === 'win32')) return 'locked'
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return 'unwritable'
+  return null
+}
 
 async function removeQuiet(path: string): Promise<void> {
   await fs.rm(path, { force: true }).catch(() => undefined)
@@ -68,8 +78,9 @@ export async function writeLedger(
   caseDir: string,
   caseName: string,
   billing: BillingRule,
-  generatedAt: Date
-): Promise<'written' | 'locked' | 'no-data' | 'incomplete'> {
+  generatedAt: Date,
+  opts: { platform?: NodeJS.Platform } = {}
+): Promise<'written' | 'locked' | 'unwritable' | 'no-data' | 'incomplete'> {
   const { files, corrupt } = await readCaseLogs(caseDir)
   // A log that can't be read (still syncing, damaged) would silently drop someone's time from the ledger:
   // keep the existing ledger until every log reads cleanly.
@@ -126,7 +137,8 @@ export async function writeLedger(
     return 'written'
   } catch (err) {
     await removeQuiet(tmp)
-    if (isLockError(err)) return 'locked'
+    const why = classifyWriteError(err, opts.platform)
+    if (why) return why
     throw err
   }
 }

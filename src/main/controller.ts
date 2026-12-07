@@ -86,6 +86,8 @@ export class AppController implements Api {
   private today = new Map<string, { date: string; seconds: number[] }>()
   private lastUsedCache: Map<string, number> | null = null
   private ledgerWaiting = new Map<string, CaseRef>()
+  /** Cases whose ledger the folder permissions forbid writing (not retried on a timer; warned about). */
+  private ledgerUnwritable = new Map<string, CaseRef>()
   /** Cases whose ledger was not rewritten because a log couldn't be read; rebuilt once all logs read cleanly. */
   private ledgerIncomplete = new Map<string, CaseRef>()
   private debounce = new Map<string, ReturnType<typeof setTimeout>>()
@@ -284,6 +286,14 @@ export class AppController implements Api {
     for (const { name, files } of this.corruptLogs.values()) {
       out.push(
         `Some time records in "${name}" can't be read (${files.join(', ')}). They may still be syncing or the file may be damaged.`
+      )
+    }
+    if (this.ledgerUnwritable.size > 0) {
+      const names = displayNames(this.allCases())
+      const list = [...this.ledgerUnwritable.values()].map((c) => `"${names.get(c.key) ?? c.name}"`).join(', ')
+      out.push(
+        `Can't write the time ledger for ${list} — check the case folder permissions. ` +
+          'Your time is saved; the ledger is written again with the next change.'
       )
     }
     if (this.ledgerIncomplete.size > 0) {
@@ -570,6 +580,9 @@ export class AppController implements Api {
         await this.backup.relink(m.oldKey, m.to.key, m.to.name)
         await this.serial(() => this.timer.relink(m.oldKey, m.to))
         this.ledgerWaiting.delete(m.oldKey)
+        for (const flagged of [this.ledgerUnwritable, this.ledgerIncomplete]) {
+          if (flagged.delete(m.oldKey)) flagged.set(m.to.key, m.to) // the warning (and I2 repair) follow the folder
+        }
         this.today.delete(m.oldKey)
       }
     }
@@ -662,6 +675,8 @@ export class AppController implements Api {
     }
     if (result === 'incomplete') this.ledgerIncomplete.set(c.key, c)
     else this.ledgerIncomplete.delete(c.key)
+    if (result === 'unwritable') this.ledgerUnwritable.set(c.key, c)
+    else this.ledgerUnwritable.delete(c.key)
     if (result === 'locked') {
       this.ledgerWaiting.set(c.key, c)
       if (!this.retryTimer && !this.disposed) {
