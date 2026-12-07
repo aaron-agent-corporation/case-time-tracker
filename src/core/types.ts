@@ -21,6 +21,18 @@ export interface BillingRule {
   minimumMinutes: number | null
 }
 
+/**
+ * The latest change that marks an entry as edited: one that moved its times (by anyone), or any change made
+ * by someone other than its timekeeper. The timekeeper filling in or rewording their own description isn't one.
+ */
+export interface EditMark {
+  by: Actor
+  at: Iso
+  /** The times the entry was first recorded with. */
+  originalStart: Iso
+  originalEnd: Iso
+}
+
 export interface Entry extends EntryValues {
   id: string
   timekeeper: Actor
@@ -28,6 +40,8 @@ export interface Entry extends EntryValues {
   createdAt: Iso
   updatedAt: Iso
   updatedBy: Actor
+  /** Absent when nobody has edited it. */
+  edited?: EditMark
 }
 
 export interface CaseRef {

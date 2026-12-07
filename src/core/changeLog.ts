@@ -185,6 +185,8 @@ function recordsByEntry(files: LogFiles): LogRecord[][] {
   return out
 }
 
+const sameInstant = (a: Iso, b: Iso) => Date.parse(a) === Date.parse(b)
+
 export function resolveEntries(files: LogFiles): Entry[] {
   const out: Entry[] = []
   for (const [first, ...later] of recordsByEntry(files)) {
@@ -204,7 +206,15 @@ export function resolveEntries(files: LogFiles): Entry[] {
         e = null
         break
       }
+      const timesMoved = !sameInstant(rec.values.start, e.start) || !sameInstant(rec.values.end, e.end)
+      const changed = timesMoved || rec.values.description !== e.description
+      const byOther = rec.by.initials.toUpperCase() !== first.timekeeper.initials.toUpperCase()
+      const edited =
+        timesMoved || (changed && byOther)
+          ? { by: rec.by, at: rec.at, originalStart: first.values.start, originalEnd: first.values.end }
+          : e.edited
       e = { ...e, ...rec.values, actualSeconds: actualSeconds(rec.values), updatedAt: rec.at, updatedBy: rec.by }
+      if (edited) e.edited = edited
     }
     if (e) out.push(e)
   }

@@ -62,6 +62,16 @@ describe('EntryForm', () => {
 describe('CaseDetail', () => {
   const entries = [entry('mine', true, 'My work'), entry('theirs', false, 'Other work')]
 
+  it('says who edited an entry under its description', async () => {
+    const bob = { name: 'Bob Brown', initials: 'BB' }
+    const edited = { ...entry('e1', true, 'Edited work'), edited: { by: bob, at: '2026-12-07T08:00:00-05:00', originalStart: '2026-12-06T09:00:00-05:00', originalEnd: '2026-12-06T09:30:00-05:00' } }
+    installApi(makeState(), { listEntries: async () => ({ entries: [edited, entry('e2', true, 'Plain work')], fromBackupOnly: false }) })
+    render(<CaseDetail caseKey="/c" caseName="Adams" onBack={() => {}} />)
+    const row = (await screen.findByText('Edited work')).closest('tr') as HTMLElement
+    expect(within(row).getByText('Edited by Bob Brown (BB) on 2026-12-07 8:00 AM; originally 9:00 AM–9:30 AM')).toBeInTheDocument()
+    expect(within(screen.getByText('Plain work').closest('tr') as HTMLElement).queryByText(/Edited by/)).toBeNull()
+  })
+
   it('hides edit and delete when canEdit is false', async () => {
     installApi(makeState(), { listEntries: async () => ({ entries, fromBackupOnly: false }) })
     render(<CaseDetail caseKey="/c" caseName="Adams" onBack={() => {}} />)

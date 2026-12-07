@@ -76,7 +76,7 @@ export async function exportMyTime(r: MyTimeResult, title: string, outPath: stri
   const ws = wb.addWorksheet('My Time', {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
   })
-  ws.columns = [12, 24, 12, 11, 11, 14, 13, 70].map((width) => ({ width }))
+  ws.columns = [12, 24, 12, 11, 11, 14, 13, 70, 50].map((width) => ({ width }))
   ws.addRow([title]).font = { bold: true, size: 14 }
   ws.addRow([])
   const header = ws.addRow(['Date', 'Case', ...COLUMNS.slice(1)])
@@ -87,7 +87,7 @@ export async function exportMyTime(r: MyTimeResult, title: string, outPath: stri
       // l.billed is unused: billed is written as a number from row.billedMinutes
       const l = ledgerRow(row.entry, { incrementMinutes: 1, rounding: 'up', minimumMinutes: null })
       const added = ws.addRow([
-        l.date, row.caseDisplay, l.timekeeper, l.start, l.end, l.actual, hours(row.billedMinutes), l.description
+        l.date, row.caseDisplay, l.timekeeper, l.start, l.end, l.actual, hours(row.billedMinutes), l.description, l.edited
       ])
       added.getCell(7).numFmt = HOURS_FORMAT
     }

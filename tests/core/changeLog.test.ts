@@ -210,3 +210,37 @@ describe('entryHistory', () => {
     expect(h.map((r) => r.kind)).toEqual(['create', 'update', 'delete'])
   })
 })
+
+describe('an entry shows who edited it', () => {
+  const c = create('2026-12-06T10:00:00-05:00')
+  const upd = (by: typeof A, d: string, s = '09:00', e = '10:00', at = '2026-12-06T12:00:00-05:00'): LogRecord =>
+    ({ kind: 'update', entryId: 'e1', at, by, values: vals(d, s, e) })
+  const one = (...later: LogRecord[]) => resolveEntries([{ installId: 'inst-a', records: [c, ...later] }])[0]
+
+  it('is not marked edited when the timekeeper only adds or changes the description', () => {
+    expect(one(upd(A, 'Drafted motion')).edited).toBeUndefined()
+  })
+  it('is not marked edited by an update that changes nothing', () => {
+    expect(one(upd(B, 'orig')).edited).toBeUndefined()
+  })
+  it('is marked edited, with the original times, when someone else changes the times', () => {
+    expect(one(upd(B, 'orig', '09:00', '11:00')).edited).toEqual({
+      by: B, at: '2026-12-06T12:00:00-05:00',
+      originalStart: '2026-12-06T09:00:00-05:00', originalEnd: '2026-12-06T10:00:00-05:00'
+    })
+  })
+  it('is marked edited when someone else changes only the description', () => {
+    expect(one(upd(B, 'reworded')).edited?.by).toEqual(B)
+  })
+  it('is marked edited when the timekeeper changes their own times', () => {
+    expect(one(upd(A, 'orig', '08:30', '10:00')).edited?.by).toEqual(A)
+  })
+  it('keeps the last marked edit when a later change is only the timekeeper\'s description', () => {
+    const e = one(upd(B, 'orig', '09:00', '11:00'), upd(A, 'new words', '09:00', '11:00', '2026-12-06T13:00:00-05:00'))
+    expect(e.edited?.by).toEqual(B)
+    expect(e.description).toBe('new words')
+  })
+  it('matches the timekeeper by initials whatever their case', () => {
+    expect(one(upd({ ...A, initials: 'aa' }, 'Drafted motion')).edited).toBeUndefined()
+  })
+})

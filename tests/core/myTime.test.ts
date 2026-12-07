@@ -116,7 +116,7 @@ describe('exportMyTime', () => {
     expect(ws.getRow(1).getCell(1).value).toBe('My Time 2026-12-07 to 2026-12-13')
     const header = ws.getRow((ws.views[0] as { ySplit: number }).ySplit)
     expect((header.values as unknown[]).slice(1)).toEqual([
-      'Date', 'Case', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description'
+      'Date', 'Case', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description', 'Edited'
     ])
     expect(ws.pageSetup.orientation).toBe('landscape')
     const first = ws.getRow(header.number + 1)
@@ -163,5 +163,18 @@ describe('same-named case folders (I7)', () => {
   it('a unique case name is shown as is', async () => {
     const r = await queryMyTime({ ...range, timekeeper: 'AW' }, [A, B, C], list, billing)
     expect(r.days[0].rows.map((x) => x.caseDisplay)).toEqual(['Alpha', 'Beta'])
+  })
+  it('writes who edited an entry in the Edited column', async () => {
+    const r = await queryMyTime({ ...range, timekeeper: 'AW' }, [A, B, C], list, billing)
+    const row = r.days[0].rows[0]
+    row.entry = { ...row.entry, edited: { by: { name: 'Rita Reviewer', initials: 'RR' }, at: '2026-12-08T09:00:00-05:00', originalStart: row.entry.start, originalEnd: row.entry.end } }
+    const dir = await fs.mkdtemp(join(tmpdir(), 'mytime-'))
+    const out = join(dir, 'My Time.xlsx')
+    await exportMyTime(r, 'My Time', out)
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(out)
+    const ws = wb.worksheets[0]
+    const header = ws.getRow((ws.views[0] as { ySplit: number }).ySplit)
+    expect(ws.getRow(header.number + 1).getCell(9).value).toBe('Edited by Rita Reviewer (RR) on 2026-12-08 9:00 AM')
   })
 })

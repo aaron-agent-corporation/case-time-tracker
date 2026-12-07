@@ -126,7 +126,7 @@ describe('two timekeepers on one office', () => {
     let ledger = await readLedger(smith)
     expect(ledger.header).toEqual(COLUMNS)
     expect(totalBilled(ledger)).toBe('0.1') // 2:30 rounds up to one 6-minute increment
-    expect(ledger.body).toEqual([['2026-12-07', 'AA', '9:00 AM', '9:02 AM', '0:02', '0.1', 'Reviewed complaint']])
+    expect(ledger.body).toEqual([['2026-12-07', 'AA', '9:00 AM', '9:02 AM', '0:02', '0.1', 'Reviewed complaint', '']]) // describing a stopped timer isn't an edit
     expect(await exists(join(smith, '.timeledger'))).toBe(true)
 
     // --- Locked ledger (open in Excel on Windows): the rename fails with EBUSY, then it is unlocked
@@ -147,7 +147,7 @@ describe('two timekeepers on one office', () => {
     expect((await alice.getState()).ledgerWaiting).toEqual([])
     ledger = await readLedger(smith)
     expect(ledger.body.map((r) => r[6])).toEqual(['Reviewed complaint', 'Drafted motion'])
-    expect(ledger.body[1]).toEqual(['2026-12-07', 'AA', '9:30 AM', '10:00 AM', '0:30', '0.5', 'Drafted motion'])
+    expect(ledger.body[1]).toEqual(['2026-12-07', 'AA', '9:30 AM', '10:00 AM', '0:30', '0.5', 'Drafted motion', ''])
     expect(await conflictedCopies(smith)).toEqual([])
 
     // --- Rename the case folder, refresh: history stays attached
@@ -186,7 +186,7 @@ describe('two timekeepers on one office', () => {
       ['AA', 'Drafted motion'],
       ['BB', 'Client call']
     ])
-    expect(ledger.body[2]).toEqual(['2026-12-07', 'BB', '12:00 PM', '12:12 PM', '0:12', '0.2', 'Client call'])
+    expect(ledger.body[2]).toEqual(['2026-12-07', 'BB', '12:00 PM', '12:12 PM', '0:12', '0.2', 'Client call', ''])
     const top = ledger.top.flat().join('\n')
     expect(top).toContain('Alice Adams (AA)')
     expect(top).toContain('Bob Brown (BB)')
@@ -213,7 +213,9 @@ describe('two timekeepers on one office', () => {
     expect(history.map((h) => h.by.initials)).toEqual(expect.arrayContaining(['BB', 'AA']))
 
     ledger = await readLedger(renamed)
-    expect(ledger.body[2]).toEqual(['2026-12-07', 'BB', '12:00 PM', '12:30 PM', '0:30', '0.5', 'Client call (extended)'])
+    expect(ledger.body[2].slice(0, 7)).toEqual(['2026-12-07', 'BB', '12:00 PM', '12:30 PM', '0:30', '0.5', 'Client call (extended)'])
+    // the ledger says who changed Bob's time and what it was before
+    expect(ledger.body[2][7]).toMatch(/^Edited by Alice Adams \(AA\) on 2026-12-07 .+; originally 12:00 PM–12:12 PM$/)
     expect(totalBilled(ledger)).toBe('1.1') // 0.1 + 0.5 + 0.5
     expect(await conflictedCopies(renamed)).toEqual([])
   })

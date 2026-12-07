@@ -28,12 +28,19 @@ describe('ledgerRows', () => {
       )
       expect(rows).toEqual([{
         date: '2026-12-06', timekeeper: 'AA', start: '9:15 AM', end: '10:20 AM',
-        actual: '1:05', billed: 1.1, description: 'Draft motion'
+        actual: '1:05', billed: 1.1, description: 'Draft motion', edited: ''
       }])
     } finally {
       if (orig === undefined) delete process.env.TZ
       else process.env.TZ = orig
     }
+  })
+  it('says who edited an entry and its original times', () => {
+    const e = {
+      ...mk('1', AA, '2026-12-06T09:00:00-05:00', '2026-12-06T11:00:00-05:00'),
+      edited: { by: BB, at: '2026-12-07T08:05:00-05:00', originalStart: '2026-12-06T09:00:00-05:00', originalEnd: '2026-12-06T10:00:00-05:00' }
+    }
+    expect(ledgerRows([e], rule)[0].edited).toBe('Edited by Bob Brown (BB) on 2026-12-07 8:05 AM; originally 9:00 AM–10:00 AM')
   })
   it('sorts by start instant', () => {
     const rows = ledgerRows([
@@ -89,7 +96,7 @@ describe('writeLedger', () => {
     expect([9, 10, 11].map((r) => ws.getRow(r).getCell(6).value)).toEqual([1, 0.5, 1.2])
     const header = ws.getRow(8)
     expect(header.values).toEqual([
-      undefined, 'Date', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description'
+      undefined, 'Date', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description', 'Edited'
     ])
     expect(header.font?.bold).toBe(true)
     expect(ws.views[0]).toMatchObject({ state: 'frozen', ySplit: 8 })
@@ -117,7 +124,7 @@ describe('writeLedger', () => {
     expect(ws.getCell('F4').value).toBe(0)
     expect(ws.getCell('F4').numFmt).toBe('0.0#')
     expect(ws.getRow(6).values).toEqual([
-      undefined, 'Date', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description'
+      undefined, 'Date', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description', 'Edited'
     ])
     expect(ws.rowCount).toBe(6) // header block, blank row, column header; no data rows and no subtotals
     expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger', LEDGER_FILE])

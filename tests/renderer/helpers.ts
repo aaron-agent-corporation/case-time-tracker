@@ -9,6 +9,7 @@ export function makeState(over: Partial<AppState> = {}): AppState {
   return {
     profile: { name: 'Ann Attorney', initials: 'AA', installId: 'i1' },
     office: null,
+    timekeepers: [],
     officeStale: false,
     isReviewer: false,
     cases: [],

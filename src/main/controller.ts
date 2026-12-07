@@ -84,6 +84,8 @@ export class AppController implements Api {
   private corruptLogs = new Map<string, { name: string; files: string[] }>()
   /** This user's actual seconds per entry started today, per case (billed at render time). */
   private today = new Map<string, { date: string; seconds: number[] }>()
+  /** Timekeepers seen in case logs, by uppercase initials (see timekeepers()). */
+  private seenTimekeepers = new Map<string, Actor>()
   private lastUsedCache: Map<string, number> | null = null
   private ledgerWaiting = new Map<string, CaseRef>()
   /** Cases whose ledger the folder permissions forbid writing (not retried on a timer; warned about). */
@@ -228,6 +230,7 @@ export class AppController implements Api {
     return {
       profile: s.profile,
       office: this.office,
+      timekeepers: this.timekeepers(),
       officeStale: this.officeStale,
       isReviewer: this.isReviewer(),
       cases: all.map((c) => ({
@@ -251,6 +254,14 @@ export class AppController implements Api {
       locations: s.locations.map((l) => l.path),
       prefs: { longRunningMinutes: s.longRunningMinutes, idleMinutes: s.idleMinutes, launchAtLogin: s.launchAtLogin }
     }
+  }
+
+  /** The office's timekeepers, then anyone else seen with time in a case (by name), each once by initials. */
+  private timekeepers(): Actor[] {
+    const out: Actor[] = (this.office?.timekeepers ?? []).map((t) => ({ name: t.name, initials: upper(t.initials) }))
+    const known = new Set(out.map((t) => t.initials))
+    const extra = [...this.seenTimekeepers.values()].filter((t) => !known.has(t.initials))
+    return [...out, ...extra.sort((a, b) => a.name.localeCompare(b.name))]
   }
 
   /** Open timer questions: ask-end-time alone (it supersedes the others), else long-running and idle. */
@@ -699,6 +710,10 @@ export class AppController implements Api {
     if (!p || !this.entries) return
     const date = localDate(this.d.now())
     const { entries } = await this.entries.list(c)
+    for (const e of entries) {
+      const initials = upper(e.timekeeper.initials)
+      if (!this.seenTimekeepers.has(initials)) this.seenTimekeepers.set(initials, { name: e.timekeeper.name, initials })
+    }
     const seconds = entries
       .filter((e) => upper(e.timekeeper.initials) === p.initials && wallClock(e.start).date === date)
       .map((e) => e.actualSeconds)

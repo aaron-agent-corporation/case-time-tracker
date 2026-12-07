@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { AppState, Entry, MyTimeQuery, MyTimeResult } from '../../../shared/api'
 import { formatHours } from '../../../core/rounding'
+import { editNote } from '../../../core/editNote'
 import { formatDuration, wallClock, weekRange } from '../../../core/time'
 import { errorMessage, toParts } from '../dateTime'
 import { EntryForm } from '../components/EntryForm'
@@ -96,10 +97,14 @@ function Row({ row, onOpen }: { row: MyTimeRow; onOpen: () => void }) {
     <li>
       <button className="mytime-row" onClick={onOpen}>
         <span className="case">{row.caseDisplay}</span>
+        <span className="who">{entry.timekeeper.name}</span>
         <span className="when">
           {wallClock(entry.start).time}–{wallClock(entry.end).time}
         </span>
-        <span className="desc">{entry.description}</span>
+        <span className="desc">
+          {entry.description}
+          {entry.edited && <span className="edited">{editNote(entry)}</span>}
+        </span>
         <span className="billed">{formatHours(row.billedMinutes)} hrs</span>
         {row.stale && <span className="badge warn">may be out of date</span>}
       </button>
@@ -171,7 +176,7 @@ export function MyTime({ state, onBack }: Props) {
     }
   }
 
-  const others = (state.office?.timekeepers ?? []).filter((t) => t.initials.toUpperCase() !== own.toUpperCase())
+  const others = state.timekeepers.filter((t) => t.initials.toUpperCase() !== own.toUpperCase())
 
   return (
     <main className="my-time">

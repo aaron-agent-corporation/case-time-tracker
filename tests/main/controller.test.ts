@@ -11,6 +11,7 @@ import { findMovedCases } from '../../src/core/backup'
 import { EntryService } from '../../src/core/entryService'
 import { OFFICE_FILE, createOffice } from '../../src/core/office'
 import { toLocalIso } from '../../src/core/time'
+import { appendRecords } from '../../src/core/changeLog'
 import type { AppState, Prompt } from '../../src/shared/api'
 
 vi.mock('../../src/core/ledger', async (orig) => {
@@ -1167,5 +1168,25 @@ describe('my time, export and prefs', () => {
     const n = seen.length
     await ctl.setLocalPrefs({ idleMinutes: 6 })
     expect(seen.length).toBe(n)
+  })
+})
+
+describe('everyone with time is a timekeeper to pick', () => {
+  const jordan = { name: 'Jordan Reed', initials: 'JR' }
+  it('lists office members and anyone whose time is in a case, even before they join the office', async () => {
+    await appendRecords(S, { ...jordan, installId: 'inst-jr' }, [{
+      kind: 'create', entryId: 'jr-1', at: iso(T0 - 60 * MIN), by: jordan, timekeeper: jordan, values: span(T0 - 90 * MIN, 30, 'Drafted letter')
+    }])
+    await setupReviewer()
+    const s = await ctl.getState()
+    expect(s.timekeepers).toEqual([{ name: 'Alice Adams', initials: 'AA' }, jordan])
+  })
+  it('lists each person once, preferring the office\'s spelling of their name', async () => {
+    await appendRecords(S, { name: 'alice a.', initials: 'aa', installId: 'inst-old' }, [{
+      kind: 'create', entryId: 'aa-1', at: iso(T0 - 60 * MIN), by: { name: 'alice a.', initials: 'aa' },
+      timekeeper: { name: 'alice a.', initials: 'aa' }, values: span(T0 - 90 * MIN, 30)
+    }])
+    await setupReviewer()
+    expect((await ctl.getState()).timekeepers).toEqual([{ name: 'Alice Adams', initials: 'AA' }])
   })
 })

@@ -29,6 +29,7 @@ const result: MyTimeResult = {
 const state = (over: Partial<AppState> = {}) =>
   makeState({
     office: { version: 1, billing: { incrementMinutes: 6, rounding: 'up', minimumMinutes: null }, reviewers: ['AA'], timekeepers: [ann, bob] },
+    timekeepers: [ann, bob],
     ...over
   })
 const show = (s: AppState, over: Record<string, unknown> = {}) => {
@@ -161,5 +162,32 @@ describe('MyTime: same-named cases (I7)', () => {
     show(state(), { myTime: vi.fn(async () => two) })
     expect(await screen.findByText('Smith (Shared/Clients)')).toBeInTheDocument()
     expect(screen.getByText('Smith (Shared/Archive)')).toBeInTheDocument()
+  })
+
+  it('lists everyone with time in the picker, including people who haven\'t joined the office', async () => {
+    const jordan = { name: 'Jordan Reed', initials: 'JR' }
+    show(state({ isReviewer: true, timekeepers: [ann, bob, jordan] }))
+    await screen.findByText('Draft motion')
+    expect(within(screen.getByLabelText('Timekeeper')).getAllByRole('option').map((o) => o.textContent))
+      .toEqual(['Me (AA)', 'Bob Barrister (BB)', 'Jordan Reed (JR)', 'Everyone'])
+  })
+
+  it('shows whose time each row is and who edited it', async () => {
+    const edited: MyTimeResult = {
+      days: [{ date: '2026-12-02', billedMinutes: 66, rows: [
+        { caseRef, caseDisplay, entry: { ...entry('e1', 'Draft motion'), timekeeper: bob,
+          edited: { by: ann, at: '2026-12-03T08:00:00-05:00', originalStart: '2026-12-02T09:00:00-05:00', originalEnd: '2026-12-02T09:30:00-05:00' } },
+          billedMinutes: 60, stale: false },
+        { caseRef, caseDisplay, entry: entry('e2', 'Call'), billedMinutes: 6, stale: false }
+      ] }],
+      billedMinutes: 66, actualSeconds: 3960
+    }
+    show(state({ isReviewer: true }), { myTime: vi.fn(async () => edited) })
+    const first = (await screen.findByText('Draft motion')).closest('li') as HTMLElement
+    expect(within(first).getByText('Bob Barrister')).toBeInTheDocument()
+    expect(within(first).getByText('Edited by Ann Attorney (AA) on 2026-12-03 8:00 AM; originally 9:00 AM–9:30 AM')).toBeInTheDocument()
+    const second = screen.getByText('Call').closest('li') as HTMLElement
+    expect(within(second).getByText('Ann Attorney')).toBeInTheDocument()
+    expect(within(second).queryByText(/Edited by/)).toBeNull()
   })
 })

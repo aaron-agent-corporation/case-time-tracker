@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Entry } from '../../../shared/api'
 import { formatDuration, wallClock } from '../../../core/time'
+import { editNote } from '../../../core/editNote'
 import { errorMessage } from '../dateTime'
 import { EntryForm } from '../components/EntryForm'
 import { HistoryDialog } from '../components/HistoryDialog'
@@ -112,7 +113,10 @@ export function CaseDetail({ caseKey, caseName, onBack }: Props) {
                   <td>{wallClock(e.start).time}</td>
                   <td>{wallClock(e.end).time}</td>
                   <td>{formatDuration(e.actualSeconds)}</td>
-                  <td>{e.description}</td>
+                  <td>
+                    {e.description}
+                    {e.edited && <span className="edited">{editNote(e)}</span>}
+                  </td>
                   <td className="actions">
                     {confirming === e.id ? (
                       <>

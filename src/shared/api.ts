@@ -1,4 +1,4 @@
-import type { BillingRule, CaseRef, Entry, EntryValues, Iso, OfficeSettings, Profile } from '../core/types'
+import type { Actor, BillingRule, CaseRef, Entry, EntryValues, Iso, OfficeSettings, Profile } from '../core/types'
 import type { ScanResult } from '../core/discovery'
 import type { LocalSettings } from '../core/localSettings'
 import type { Running, IdleChoice } from '../core/timer'
@@ -21,6 +21,11 @@ export interface CaseRow extends CaseRef {
 export interface AppState {
   profile: Profile | null
   office: OfficeSettings | null
+  /**
+   * Everyone to offer in My Time: the office's timekeepers, then anyone else whose time is in a case (someone
+   * who hasn't joined this office file yet), each once.
+   */
+  timekeepers: Actor[]
   officeStale: boolean
   isReviewer: boolean
   /** Recently used cases first (by this install's latest entry), then by name. */
