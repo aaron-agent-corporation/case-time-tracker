@@ -168,42 +168,52 @@ function ordered(files: LogFiles): Ordered[] {
   )
 }
 
-export function resolveEntries(files: LogFiles): Entry[] {
-  const entries = new Map<string, Entry>()
-  const deleted = new Set<string>()
+/**
+ * Each entry's records: its create first (the earliest, if a sync tool duplicated it), then its updates and
+ * deletes in (at, installId, index) order. Putting the create first means an update whose timestamp sorts
+ * before it (another computer's clock is behind, or the same second from an install that sorts first) is
+ * still applied. Entries come in the order of their creates; records of an entry with no create come last.
+ */
+function recordsByEntry(files: LogFiles): LogRecord[][] {
+  const creates = new Map<string, LogRecord>()
+  const rest = new Map<string, LogRecord[]>()
   for (const { rec } of ordered(files)) {
-    if (deleted.has(rec.entryId)) continue
-    if (rec.kind === 'create') {
-      if (entries.has(rec.entryId)) continue
-      entries.set(rec.entryId, {
-        id: rec.entryId,
-        ...rec.values,
-        timekeeper: rec.timekeeper,
-        actualSeconds: actualSeconds(rec.values),
-        createdAt: rec.at,
-        updatedAt: rec.at,
-        updatedBy: rec.by
-      })
-    } else if (rec.kind === 'update') {
-      const cur = entries.get(rec.entryId)
-      if (!cur) continue
-      entries.set(rec.entryId, {
-        ...cur,
-        ...rec.values,
-        actualSeconds: actualSeconds(rec.values),
-        updatedAt: rec.at,
-        updatedBy: rec.by
-      })
-    } else {
-      entries.delete(rec.entryId)
-      deleted.add(rec.entryId)
-    }
+    if (rec.kind === 'create' && !creates.has(rec.entryId)) creates.set(rec.entryId, rec)
+    else rest.set(rec.entryId, [...(rest.get(rec.entryId) ?? []), rec])
   }
-  return [...entries.values()]
+  const out: LogRecord[][] = []
+  for (const [id, c] of creates) out.push([c, ...(rest.get(id) ?? [])])
+  for (const [id, recs] of rest) if (!creates.has(id)) out.push(recs)
+  return out
 }
 
+export function resolveEntries(files: LogFiles): Entry[] {
+  const out: Entry[] = []
+  for (const [first, ...later] of recordsByEntry(files)) {
+    if (first.kind !== 'create') continue // its create is missing (not synced yet): not shown
+    let e: Entry | null = {
+      id: first.entryId,
+      ...first.values,
+      timekeeper: first.timekeeper,
+      actualSeconds: actualSeconds(first.values),
+      createdAt: first.at,
+      updatedAt: first.at,
+      updatedBy: first.by
+    }
+    for (const rec of later) {
+      if (rec.kind === 'create') continue // a duplicate
+      if (rec.kind === 'delete') {
+        e = null
+        break
+      }
+      e = { ...e, ...rec.values, actualSeconds: actualSeconds(rec.values), updatedAt: rec.at, updatedBy: rec.by }
+    }
+    if (e) out.push(e)
+  }
+  return out
+}
+
+/** One entry's records in the order they are applied (its create first). */
 export function entryHistory(files: LogFiles, entryId: string): LogRecord[] {
-  return ordered(files)
-    .filter((o) => o.rec.entryId === entryId)
-    .map((o) => o.rec)
+  return recordsByEntry(files).find((recs) => recs[0].entryId === entryId) ?? []
 }

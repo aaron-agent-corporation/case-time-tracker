@@ -169,6 +169,35 @@ describe('resolveEntries', () => {
   })
 })
 
+describe('an entry\'s create always comes first, whatever the clocks say (M2)', () => {
+  const c = create('2026-12-06T10:00:00-05:00')
+  it('an update stamped before its create (another computer\'s clock is behind) still applies', () => {
+    const upd: LogRecord = { kind: 'update', entryId: 'e1', at: '2026-12-06T09:58:00-05:00', by: B, values: vals('fixed') }
+    const files = [{ installId: 'inst-a', records: [c] }, { installId: 'inst-b', records: [upd] }]
+    expect(resolveEntries(files).map((e) => e.description)).toEqual(['fixed'])
+    expect(entryHistory(files, 'e1').map((r) => r.kind)).toEqual(['create', 'update'])
+  })
+  it('an update in the same second from an install that sorts first still applies', () => {
+    const upd: LogRecord = { kind: 'update', entryId: 'e1', at: c.at, by: B, values: vals('fixed') }
+    const files = [{ installId: 'inst-z', records: [c] }, { installId: 'inst-a', records: [upd] }]
+    expect(resolveEntries(files).map((e) => e.description)).toEqual(['fixed'])
+  })
+  it('a delete stamped before its create still removes the entry', () => {
+    const del: LogRecord = { kind: 'delete', entryId: 'e1', at: '2026-12-06T09:00:00-05:00', by: B }
+    expect(resolveEntries([{ installId: 'inst-a', records: [c] }, { installId: 'inst-b', records: [del] }])).toEqual([])
+  })
+  it('updates after the create keep their (at, installId, index) order', () => {
+    const u = (at: string, d: string): LogRecord => ({ kind: 'update', entryId: 'e1', at, by: B, values: vals(d) })
+    const files = [
+      { installId: 'inst-a', records: [c] },
+      { installId: 'inst-b', records: [u('2026-12-06T09:00:00-05:00', 'early'), u('2026-12-06T11:00:00-05:00', 'late')] }
+    ]
+    expect(resolveEntries(files)[0].description).toBe('late')
+    expect(entryHistory(files, 'e1').map((r) => (r.kind === 'create' ? 'create' : r.kind === 'update' ? r.values.description : 'delete')))
+      .toEqual(['create', 'early', 'late'])
+  })
+})
+
 describe('entryHistory', () => {
   it('returns create, update, delete in time order across files', () => {
     const upd: LogRecord = { kind: 'update', entryId: 'e1', at: '2026-12-06T12:00:00-05:00', by: B, values: vals('x') }
