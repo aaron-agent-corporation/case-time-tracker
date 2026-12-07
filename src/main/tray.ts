@@ -1,4 +1,5 @@
-import { Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron'
+import { join } from 'node:path'
+import { app, Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import type { AppController } from './controller'
 import { formatDuration } from '../core/time'
 
@@ -6,35 +7,14 @@ const UPDATE_MS = 30_000
 const isMac = process.platform === 'darwin'
 
 /**
- * Placeholder clock icon drawn in code (Task 13 adds real icons): black + alpha as a macOS template
- * image, a solid blue on Windows. 32 px bitmap at scale factor 2 (16 pt).
+ * Tray icon from build/ (dev) or the app's resources folder (packaged, see extraResources). On macOS the
+ * trayTemplate pair (16 + @2x) is a template image that follows the menu bar's light/dark appearance; on
+ * Windows the full-colour app icon is scaled down.
  */
-function placeholderIcon(): NativeImage {
-  const size = 32
-  const c = size / 2
-  const [r, g, b] = isMac ? [0, 0, 0] : [30, 100, 200]
-  const buf = Buffer.alloc(size * size * 4)
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x + 0.5 - c
-      const dy = y + 0.5 - c
-      const d = Math.hypot(dx, dy)
-      const ring = d <= 14 && d >= 11
-      const hourHand = Math.abs(dx) <= 1.2 && dy <= 0 && dy >= -8
-      const minuteHand = Math.abs(dy) <= 1.2 && dx >= 0 && dx <= 6
-      if (ring || hourHand || minuteHand) {
-        const i = (y * size + x) * 4
-        // BGRA (the bitmap layout Electron expects); alpha last either way
-        buf[i] = b
-        buf[i + 1] = g
-        buf[i + 2] = r
-        buf[i + 3] = 255
-      }
-    }
-  }
-  const img = nativeImage.createFromBitmap(buf, { width: size, height: size, scaleFactor: 2 })
-  if (isMac) img.setTemplateImage(true)
-  return img
+function trayIcon(): NativeImage {
+  const dir = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
+  if (isMac) return nativeImage.createFromPath(join(dir, 'trayTemplate.png'))
+  return nativeImage.createFromPath(join(dir, 'icon.png')).resize({ width: 16, height: 16 })
 }
 
 const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
@@ -51,7 +31,7 @@ export class AppTray {
   private readonly unsubscribe: () => void
 
   constructor(private readonly ctl: AppController, private readonly actions: TrayActions) {
-    this.tray = new Tray(placeholderIcon())
+    this.tray = new Tray(trayIcon())
     if (!isMac) this.tray.on('click', () => actions.openWindow())
     this.unsubscribe = ctl.onState(() => void this.update())
     this.interval = setInterval(() => void this.update(), UPDATE_MS)

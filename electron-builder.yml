@@ -1,8 +1,27 @@
 appId: com.casetimetracker.app
 productName: Case Time Tracker
+directories:
+  buildResources: build
 files:
   - out/**
+extraResources:
+  - from: build/trayTemplate.png
+    to: trayTemplate.png
+  - from: build/trayTemplate@2x.png
+    to: trayTemplate@2x.png
+  - from: build/icon.png
+    to: icon.png
+publish: null
 mac:
-  target: dmg
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  identity: null
+  category: public.app-category.productivity
 win:
-  target: nsis
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
