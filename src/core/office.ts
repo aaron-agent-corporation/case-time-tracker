@@ -1,0 +1,99 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { readJson, writeJsonAtomic } from './jsonFile'
+import type { Actor, BillingRule, OfficeSettings } from './types'
+
+export const OFFICE_FILE = '.timeledger-office.json'
+export const DEFAULT_BILLING: BillingRule = { incrementMinutes: 6, rounding: 'up', minimumMinutes: null }
+
+export class InitialsTakenError extends Error {
+  constructor(initials: string, existing: Actor) {
+    super(`Initials ${initials} are already used by ${existing.name}`)
+    this.name = 'InitialsTakenError'
+  }
+}
+
+export class NotReviewerError extends Error {
+  constructor(initials: string) {
+    super(`${initials} is not a reviewer`)
+    this.name = 'NotReviewerError'
+  }
+}
+
+const upper = (s: string) => s.trim().toUpperCase()
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+const normActor = (a: Actor): Actor => ({ name: a.name.trim(), initials: upper(a.initials) })
+
+export async function findOfficeFile(locationPaths: string[]): Promise<string | null> {
+  for (const loc of locationPaths) {
+    const file = path.join(loc, OFFICE_FILE)
+    try {
+      await fs.access(file)
+      return file
+    } catch {
+      // unreachable or no office file here; try the next location
+    }
+  }
+  return null
+}
+
+export async function createOffice(
+  locationPath: string,
+  creator: Actor
+): Promise<{ path: string; office: OfficeSettings }> {
+  const me = normActor(creator)
+  const office: OfficeSettings = {
+    version: 1,
+    billing: { ...DEFAULT_BILLING },
+    reviewers: [me.initials],
+    timekeepers: [me]
+  }
+  const file = path.join(locationPath, OFFICE_FILE)
+  await writeJsonAtomic(file, office)
+  return { path: file, office }
+}
+
+// Strict read: any failure throws. Never substitutes defaults for an unreadable file.
+async function readStrict(file: string): Promise<OfficeSettings> {
+  const res = await readJson<OfficeSettings>(file)
+  if (!res.ok) throw new Error(`Office settings file is ${res.reason}: ${file}`)
+  return res.value
+}
+
+export async function joinOffice(file: string, me: Actor): Promise<OfficeSettings> {
+  const who = normActor(me)
+  const office = await readStrict(file)
+  const existing = office.timekeepers.find((t) => upper(t.initials) === who.initials)
+  if (existing) {
+    if (sameName(existing.name, who.name)) return office
+    throw new InitialsTakenError(who.initials, existing)
+  }
+  const next: OfficeSettings = { ...office, timekeepers: [...office.timekeepers, who] }
+  await writeJsonAtomic(file, next)
+  return next
+}
+
+export async function readOffice(
+  file: string,
+  cache: OfficeSettings | null
+): Promise<{ office: OfficeSettings; stale: boolean }> {
+  try {
+    return { office: await readStrict(file), stale: false }
+  } catch (err) {
+    if (cache) return { office: cache, stale: true }
+    throw err
+  }
+}
+
+export async function updateOffice(
+  file: string,
+  actor: Actor,
+  change: (o: OfficeSettings) => OfficeSettings
+): Promise<OfficeSettings> {
+  const fresh = await readStrict(file)
+  const initials = upper(actor.initials)
+  if (!fresh.reviewers.some((r) => upper(r) === initials)) throw new NotReviewerError(initials)
+  const next = change(fresh)
+  await writeJsonAtomic(file, next)
+  return next
+}
