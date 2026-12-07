@@ -1,10 +1,22 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { LocalBackup, findMovedCases } from '../../src/core/backup'
 import { appendRecords, type LogRecord } from '../../src/core/changeLog'
 import type { CaseRef, Profile } from '../../src/core/types'
+
+const io = vi.hoisted(() => ({ failSaves: false }))
+vi.mock('../../src/core/jsonFile', async (orig) => {
+  const m = await orig<typeof import('../../src/core/jsonFile')>()
+  return {
+    ...m,
+    writeJsonAtomic: async (path: string, data: unknown) => {
+      if (io.failSaves) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      return m.writeJsonAtomic(path, data)
+    }
+  }
+})
 
 const A: Profile = { name: 'Alice Adams', initials: 'AA', installId: 'inst-a' }
 const vals = { start: '2026-12-06T09:00:00-05:00', end: '2026-12-06T10:00:00-05:00', description: 'x' }
@@ -16,7 +28,7 @@ const update = (id: string, at: string): LogRecord => ({ kind: 'update', entryId
 let dir: string
 const caseRef = (name: string): CaseRef => ({ key: join(dir, 'cases', name), name, locationPath: join(dir, 'cases') })
 
-beforeEach(async () => { dir = await fs.mkdtemp(join(tmpdir(), 'bk-')) })
+beforeEach(async () => { io.failSaves = false; dir = await fs.mkdtemp(join(tmpdir(), 'bk-')) })
 afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
 describe('LocalBackup', () => {
@@ -68,6 +80,34 @@ describe('LocalBackup', () => {
     await b.relink(caseRef('Old').key, caseRef('New').key, 'New')
     expect(b.recordsFor(caseRef('Old').key)).toEqual([])
     expect(b.pending()[0]).toMatchObject({ caseKey: caseRef('New').key, caseName: 'New' })
+  })
+
+  it('a failed add leaves memory unchanged (M3)', async () => {
+    const c = caseRef('Smith')
+    const b = await LocalBackup.load(dir)
+    io.failSaves = true
+    await expect(b.add(c, create('e1'))).rejects.toThrow('disk full')
+    expect(b.pending()).toEqual([])
+    expect(b.recordsFor(c.key)).toEqual([])
+    io.failSaves = false
+    await b.add(c, create('e1'))
+    expect(b.recordsFor(c.key)).toEqual([create('e1')])
+  })
+
+  it('a failed markSynced leaves the records pending in memory (M3)', async () => {
+    const c = caseRef('Smith')
+    const b = await LocalBackup.load(dir)
+    await b.add(c, create('e1'))
+    io.failSaves = true
+    await expect(b.markSynced(c.key, [create('e1')])).rejects.toThrow('disk full')
+    expect(b.pending().map((p) => p.record)).toEqual([create('e1')])
+  })
+
+  it('concurrent adds all persist (each save builds on the previous one)', async () => {
+    const c = caseRef('Smith')
+    const b = await LocalBackup.load(dir)
+    await Promise.all(['a', 'b', 'c', 'd'].map((id) => b.add(c, create(id))))
+    expect((await LocalBackup.load(dir)).recordsFor(c.key).map((r) => r.entryId).sort()).toEqual(['a', 'b', 'c', 'd'])
   })
 
   it('moves a corrupt backup aside and starts empty', async () => {

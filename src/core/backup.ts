@@ -36,28 +36,39 @@ export class LocalBackup {
     return new LocalBackup(path, [])
   }
 
-  /** Serialize writes so snapshots land in order. */
-  private save(): Promise<void> {
-    const run = this.queue.then(() => writeJsonAtomic(this.path, { items: this.items } satisfies BackupFile))
+  /**
+   * Serialized change: `next` builds the new item list from the last saved one; memory is updated only once
+   * that list is on disk, so a failed save changes nothing (and concurrent changes never overwrite each other).
+   */
+  private change(next: (items: Item[]) => Item[] | null): Promise<void> {
+    const run = this.queue.then(async () => {
+      const items = next(this.items)
+      if (!items) return
+      await writeJsonAtomic(this.path, { items } satisfies BackupFile)
+      this.items = items
+    })
     this.queue = run.catch(() => undefined)
     return run
   }
 
-  async add(c: CaseRef, rec: LogRecord): Promise<void> {
-    if (this.items.some((i) => i.caseKey === c.key && sameRecord(i.record, rec))) return
-    this.items.push({ caseKey: c.key, caseName: c.name, record: rec, synced: false })
-    await this.save()
+  add(c: CaseRef, rec: LogRecord): Promise<void> {
+    return this.change((items) =>
+      items.some((i) => i.caseKey === c.key && sameRecord(i.record, rec))
+        ? null
+        : [...items, { caseKey: c.key, caseName: c.name, record: rec, synced: false }]
+    )
   }
 
-  async markSynced(caseKey: string, records: LogRecord[]): Promise<void> {
-    let changed = false
-    for (const i of this.items) {
-      if (i.caseKey === caseKey && !i.synced && records.some((r) => sameRecord(r, i.record))) {
-        i.synced = true
+  markSynced(caseKey: string, records: LogRecord[]): Promise<void> {
+    return this.change((items) => {
+      let changed = false
+      const out = items.map((i) => {
+        if (i.caseKey !== caseKey || i.synced || !records.some((r) => sameRecord(r, i.record))) return i
         changed = true
-      }
-    }
-    if (changed) await this.save()
+        return { ...i, synced: true }
+      })
+      return changed ? out : null
+    })
   }
 
   pending(): { caseKey: string; caseName: string; record: LogRecord }[] {
@@ -74,14 +85,10 @@ export class LocalBackup {
     return [...new Set(this.items.map((i) => i.caseKey))]
   }
 
-  async relink(oldKey: string, newKey: string, newName: string): Promise<void> {
-    for (const i of this.items) {
-      if (i.caseKey === oldKey) {
-        i.caseKey = newKey
-        i.caseName = newName
-      }
-    }
-    await this.save()
+  relink(oldKey: string, newKey: string, newName: string): Promise<void> {
+    return this.change((items) =>
+      items.map((i) => (i.caseKey === oldKey ? { ...i, caseKey: newKey, caseName: newName } : i))
+    )
   }
 }
 
