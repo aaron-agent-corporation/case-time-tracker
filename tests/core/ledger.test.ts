@@ -99,14 +99,23 @@ describe('writeLedger', () => {
     expect(await writeLedger(dir, 'X', rule, new Date())).toBe('no-data')
     expect(await fs.readdir(dir)).toEqual([])
   })
-  it('returns no-data when every entry is deleted', async () => {
+  it('writes an empty ledger (total 0.0, no rows) when every entry is deleted', async () => {
     await appendRecords(dir, profile(AA, 'ia'), [
       { kind: 'create', entryId: 'e', at: '2026-12-06T10:00:00-05:00', by: AA, timekeeper: AA,
-        values: { start: '2026-12-06T09:00:00-05:00', end: '2026-12-06T10:00:00-05:00', description: 'x' } },
-      { kind: 'delete', entryId: 'e', at: '2026-12-06T10:05:00-05:00', by: AA }
+        values: { start: '2026-12-06T09:00:00-05:00', end: '2026-12-06T10:00:00-05:00', description: 'x' } }
     ])
-    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('no-data')
-    expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger'])
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('written')
+    await appendRecords(dir, profile(AA, 'ia'), [{ kind: 'delete', entryId: 'e', at: '2026-12-06T10:05:00-05:00', by: AA }])
+    expect(await writeLedger(dir, 'X', rule, new Date())).toBe('written')
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(join(dir, LEDGER_FILE))
+    const ws = wb.worksheets[0]
+    expect(ws.getCell('A4').value).toBe('Total billed: 0.0 hrs')
+    expect(ws.getRow(6).values).toEqual([
+      undefined, 'Date', 'Timekeeper', 'Start', 'End', 'Actual (h:mm)', 'Billed (hrs)', 'Description'
+    ])
+    expect(ws.rowCount).toBe(6) // header block, blank row, column header; no data rows and no subtotals
+    expect((await fs.readdir(dir)).sort()).toEqual(['.timeledger', LEDGER_FILE])
   })
   it('returns locked on EBUSY and leaves no temp file', async () => {
     await seed()

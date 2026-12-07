@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vite
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import ExcelJS from 'exceljs'
 import { AppController } from '../../src/main/controller'
 import { writeLedger, shouldRebuildOnRescan, LEDGER_FILE } from '../../src/core/ledger'
 import { findMovedCases } from '../../src/core/backup'
@@ -626,6 +627,34 @@ describe('ledger rebuild', () => {
     vi.advanceTimersByTime(60_000)
     await ctl.settle()
     expect(writeLedger).toHaveBeenCalledTimes(3) // retry stopped
+  })
+})
+
+describe('deleting the last entry (C1)', () => {
+  it('rewrites the ledger with a 0.0 total and no rows once the case has no live entries', async () => {
+    await setupReviewer()
+    await ctl.addManual(S, span(T0 - 60 * MIN, 30, 'Billable call'))
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    const read = async () => {
+      const wb = new ExcelJS.Workbook()
+      await wb.xlsx.readFile(join(S, LEDGER_FILE))
+      const ws = wb.worksheets[0]
+      const cells: string[] = []
+      ws.eachRow((row) => (row.values as unknown[]).forEach((v) => v != null && cells.push(String(v))))
+      return cells
+    }
+    expect(await read()).toContain('Billable call')
+    const [e] = (await ctl.listEntries(S)).entries
+    await ctl.deleteEntry(S, e.id)
+    await ctl.settle()
+    vi.advanceTimersByTime(3000)
+    await ctl.settle()
+    const cells = await read()
+    expect(cells).not.toContain('Billable call')
+    expect(cells).toContain('Total billed: 0.0 hrs')
+    expect((await ctl.getState()).ledgerWaiting).toEqual([])
   })
 })
 

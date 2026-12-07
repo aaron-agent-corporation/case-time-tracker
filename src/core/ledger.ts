@@ -58,9 +58,10 @@ export async function writeLedger(
   generatedAt: Date
 ): Promise<'written' | 'locked' | 'no-data'> {
   const { files } = await readCaseLogs(caseDir)
+  // No log files at all: no time was ever recorded here. Once logs exist, a ledger is always written, even
+  // when every entry has been deleted, so a deleted entry never lingers in an old ledger.
   if (files.length === 0) return 'no-data'
   const entries = resolveEntries(files)
-  if (entries.length === 0) return 'no-data'
 
   const totals = new Map<string, { label: string; minutes: number }>()
   let totalMinutes = 0
