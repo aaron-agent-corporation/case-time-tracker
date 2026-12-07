@@ -29,9 +29,25 @@ describe('localSettings', () => {
     expect(await loadLocalSettings(dir)).toEqual(s)
   })
 
-  it('falls back to defaults on a corrupt file', async () => {
+  it('moves a corrupt file aside, returns defaults and flags recovery', async () => {
     await fs.writeFile(path.join(dir, 'local-settings.json'), '{oops')
-    expect((await loadLocalSettings(dir)).idleMinutes).toBe(15)
+    const s = await loadLocalSettings(dir)
+    expect(s.idleMinutes).toBe(15)
+    expect(s.locations).toEqual([])
+    expect(s.recoveredFromCorrupt).toBeDefined()
+    expect(path.dirname(s.recoveredFromCorrupt!)).toBe(dir)
+    expect(path.basename(s.recoveredFromCorrupt!)).toMatch(/^local-settings\.corrupt-.+\.json$/)
+    expect(await fs.readFile(s.recoveredFromCorrupt!, 'utf8')).toBe('{oops')
+    await expect(fs.access(path.join(dir, 'local-settings.json'))).rejects.toThrow()
+  })
+
+  it('does not persist recoveredFromCorrupt', async () => {
+    await fs.writeFile(path.join(dir, 'local-settings.json'), '{oops')
+    const s = await loadLocalSettings(dir)
+    await saveLocalSettings(dir, s)
+    const again = await loadLocalSettings(dir)
+    expect(again.recoveredFromCorrupt).toBeUndefined()
+    expect(await fs.readFile(path.join(dir, 'local-settings.json'), 'utf8')).not.toContain('recoveredFromCorrupt')
   })
 
   it('newProfile uppercases and trims initials and makes a uuid', () => {

@@ -1,3 +1,4 @@
+import { promises as fs } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJson, writeJsonAtomic } from './jsonFile'
@@ -16,6 +17,8 @@ export interface LocalSettings {
   longRunningMinutes: number
   idleMinutes: number
   launchAtLogin: boolean
+  /** Set by loadLocalSettings when a corrupt file was moved aside; never persisted. */
+  recoveredFromCorrupt?: string
 }
 
 const FILE_NAME = 'local-settings.json'
@@ -33,13 +36,20 @@ export function defaultLocalSettings(): LocalSettings {
 }
 
 export async function loadLocalSettings(dir: string): Promise<LocalSettings> {
-  const r = await readJson<Partial<LocalSettings>>(join(dir, FILE_NAME))
-  if (!r.ok || typeof r.value !== 'object' || r.value === null) return defaultLocalSettings()
-  return { ...defaultLocalSettings(), ...r.value }
+  const file = join(dir, FILE_NAME)
+  const r = await readJson<Partial<LocalSettings>>(file)
+  if (!r.ok && r.reason === 'missing') return defaultLocalSettings()
+  if (r.ok && typeof r.value === 'object' && r.value !== null && !Array.isArray(r.value)) {
+    return { ...defaultLocalSettings(), ...r.value }
+  }
+  const aside = join(dir, `local-settings.corrupt-${Date.now()}.json`)
+  await fs.rename(file, aside)
+  return { ...defaultLocalSettings(), recoveredFromCorrupt: aside }
 }
 
 export function saveLocalSettings(dir: string, s: LocalSettings): Promise<void> {
-  return writeJsonAtomic(join(dir, FILE_NAME), s)
+  const { recoveredFromCorrupt: _omit, ...persisted } = s
+  return writeJsonAtomic(join(dir, FILE_NAME), persisted)
 }
 
 export function newProfile(name: string, initials: string): Profile {
