@@ -34,6 +34,15 @@ describe('CaseList', () => {
     expect(within(row).getByText(/today 1\.2/)).toBeInTheDocument()
   })
 
+  it('shows today hours like the rest of the app: 15 min is 0.25, not 0.3 (M8)', () => {
+    const quarter = [caseRow('Quarter', { todayMinutes: 15 }), caseRow('Hour', { todayMinutes: 60 })]
+    installApi(makeState({ cases: quarter }))
+    render(<CaseList state={makeState({ cases: quarter })} {...props} />)
+    const row = (name: string) => screen.getByText(name).closest('[data-testid="case-row"]') as HTMLElement
+    expect(within(row('Quarter')).getByText('today 0.25')).toBeInTheDocument()
+    expect(within(row('Hour')).getByText('today 1.0')).toBeInTheDocument()
+  })
+
   it('starts a case when its row is clicked', async () => {
     const api = installApi(makeState({ cases }))
     render(<CaseList state={makeState({ cases })} {...props} />)

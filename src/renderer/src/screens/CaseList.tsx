@@ -3,6 +3,7 @@ import type { AppState, CaseRow } from '../../../shared/api'
 import { errorMessage, formatClock } from '../dateTime'
 import { useElapsedSeconds } from '../useAppState'
 import { EntryForm } from '../components/EntryForm'
+import { formatHours } from '../../../core/rounding'
 
 interface Props {
   state: AppState
@@ -11,8 +12,6 @@ interface Props {
   onSettings: () => void
   onMyTime: () => void
 }
-
-const hours = (minutes: number) => (minutes / 60).toFixed(1)
 
 function RunningBar({ running, onError }: { running: NonNullable<AppState['running']>; onError: (m: string) => void }) {
   const elapsed = useElapsedSeconds(running.start)
@@ -109,7 +108,7 @@ export function CaseList({ state, onOpenCase, onSettings, onMyTime }: Props) {
             >
               <span className="name">{c.display}</span>
               {c.available ? (
-                <span className="today">today {hours(c.todayMinutes)}</span>
+                <span className="today">today {formatHours(c.todayMinutes)}</span>
               ) : (
                 <span className="today">Folder not found</span>
               )}
