@@ -13,6 +13,12 @@ Each case is simply a folder in a shared location, such as a network drive, Drop
 | **Easiest setup** | Paste [this prompt](#easiest-let-an-ai-assistant-set-it-up) into an AI assistant such as Claude, and it sets the app up with you |
 | **Download** | [Releases](https://github.com/aaron-agent-corporation/case-time-tracker/releases) |
 
+### How this was built
+
+An attorney built this app by describing it to Claude Code, Anthropic's AI coding assistant, in plain English, without writing any code. Claude asked questions, designed it, wrote it, tested it and published it here. The attorney tried each version and asked for changes in their own words.
+
+The whole conversation is in **[docs/build-conversation.md](docs/build-conversation.md)**, from the first request ("I'm an attorney and I would like to have a simple time tracking app…") to this page. It's included to show how little it takes to get working, tested software built for your own practice. It took one evening and the next morning. A client's name and other private details were replaced before it was published.
+
 ---
 
 ## Contents
@@ -334,6 +340,7 @@ A running list of minor fixes and polish noted during development is in [docs/su
 
 ### Design documents
 
+- [docs/build-conversation.md](docs/build-conversation.md): the conversation that built the app.
 - [docs/design/2026-12-06-time-tracker-design.md](docs/design/2026-12-06-time-tracker-design.md): the original design.
 - [docs/superpowers/plans/2026-12-06-case-time-tracker.md](docs/superpowers/plans/2026-12-06-case-time-tracker.md): the implementation plan.
 
