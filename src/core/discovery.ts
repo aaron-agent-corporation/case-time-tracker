@@ -3,6 +3,7 @@ import type { Dirent } from 'node:fs'
 import path from 'node:path'
 import type { Location } from './localSettings'
 import type { CaseRef } from './types'
+import { runDirect, type FolderRunner } from './folderGate'
 
 export interface ScanResult {
   cases: CaseRef[] // included, sorted by name
@@ -23,20 +24,24 @@ async function isDirectory(parent: string, entry: Dirent): Promise<boolean> {
   }
 }
 
-export async function scanLocations(locations: Location[]): Promise<ScanResult> {
+/** Lists each location's case folders; `run` guards each location's reads (see FolderGate). */
+export async function scanLocations(locations: Location[], run: FolderRunner = runDirect): Promise<ScanResult> {
   const result: ScanResult = { cases: [], folders: [], unavailableLocations: [] }
   for (const loc of locations) {
-    let entries: Dirent[]
+    let names: string[]
     try {
-      entries = await fs.readdir(loc.path, { withFileTypes: true })
+      names = await run(loc.path, async () => {
+        const entries: Dirent[] = await fs.readdir(loc.path, { withFileTypes: true })
+        const found: string[] = []
+        for (const e of entries) {
+          if (e.name.startsWith('.')) continue
+          if (await isDirectory(loc.path, e)) found.push(e.name)
+        }
+        return found
+      })
     } catch {
       result.unavailableLocations.push(loc.path)
       continue
-    }
-    const names: string[] = []
-    for (const e of entries) {
-      if (e.name.startsWith('.')) continue
-      if (await isDirectory(loc.path, e)) names.push(e.name)
     }
     names.sort(compareNames)
     for (const name of names) {

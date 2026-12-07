@@ -11,6 +11,7 @@ import { canEdit } from './permissions'
 import { validateValues } from './validate'
 import { toLocalIso } from './time'
 import type { LocalBackup } from './backup'
+import { FolderGate } from './folderGate'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -42,6 +43,8 @@ export interface EntryServiceDeps {
   writeTimeoutMs?: number
   /** A background folder write failed with an unexpected (non-filesystem) error. */
   onBackgroundError?(err: unknown): void
+  /** Shared with the rest of the app so all reads and writes of a location take turns; one is made if absent. */
+  gate?: FolderGate
 }
 
 export const FOLDER_TIMEOUT_MS = 15_000
@@ -73,8 +76,11 @@ export class EntryService {
   /** Per-case queue of background folder writes: writes for one case never overlap. */
   private readonly caseQueues = new Map<string, Promise<void>>()
   private backgroundErrors: unknown[] = []
+  private readonly gate: FolderGate
 
-  constructor(private readonly d: EntryServiceDeps) {}
+  constructor(private readonly d: EntryServiceDeps) {
+    this.gate = d.gate ?? new FolderGate(d.writeTimeoutMs ?? FOLDER_TIMEOUT_MS)
+  }
 
   private get timeoutMs(): number {
     return this.d.writeTimeoutMs ?? FOLDER_TIMEOUT_MS
@@ -190,26 +196,37 @@ export class EntryService {
   private async writeCase(c: CaseRef): Promise<void> {
     const all = this.d.backup.recordsFor(c.key)
     if (all.length === 0) return
-    let wrote = false
     try {
-      await this.requireFolder(c)
-      const path = join(logDir(c.key), logFileName(this.d.profile))
-      const cur = await readJson<LogFile>(path)
-      const parsed = cur.ok ? parseLogFile(cur.value) : null
-      if ((cur.ok && !parsed) || (!cur.ok && cur.reason === 'corrupt')) await this.copyAside(path)
-      const base = parsed?.records ?? []
-      const next = union(base, all)
-      if (next.length > base.length) {
-        await ensureLogDir(c.key)
-        const file: LogFile = { version: 1, installId: this.d.profile.installId, owner: this.actor, records: next }
-        await writeJsonAtomic(path, file)
-        wrote = true
-      }
-      await this.d.backup.markSynced(c.key, all)
+      // Marking the records synced and announcing the change happen inside the gated step, so a write the
+      // gate gave up waiting for still completes its bookkeeping when the drive finally answers.
+      await this.gate.run(c.locationPath, async () => {
+        const wrote = await this.writeLog(c, all)
+        try {
+          await this.d.backup.markSynced(c.key, all)
+        } catch (e) {
+          if (!isFsError(e)) throw e
+        }
+        if (wrote) this.d.onCaseChanged(c)
+      })
     } catch (e) {
-      if (!isFsError(e)) throw e
+      if (!isFsError(e)) throw e // a folder that failed or didn't answer leaves the records pending
     }
-    if (wrote) this.d.onCaseChanged(c)
+  }
+
+  /** The case-folder part of writeCase (runs inside the gate). Returns whether the log was written. */
+  private async writeLog(c: CaseRef, all: LogRecord[]): Promise<boolean> {
+    await this.requireFolder(c)
+    const path = join(logDir(c.key), logFileName(this.d.profile))
+    const cur = await readJson<LogFile>(path)
+    const parsed = cur.ok ? parseLogFile(cur.value) : null
+    if ((cur.ok && !parsed) || (!cur.ok && cur.reason === 'corrupt')) await this.copyAside(path)
+    const base = parsed?.records ?? []
+    const next = union(base, all)
+    if (next.length === base.length) return false
+    await ensureLogDir(c.key)
+    const file: LogFile = { version: 1, installId: this.d.profile.installId, owner: this.actor, records: next }
+    await writeJsonAtomic(path, file)
+    return true
   }
 
   /** Keeps a copy of an unreadable own log next to it before it is rebuilt, so nothing in it is lost. */
@@ -225,10 +242,10 @@ export class EntryService {
     let fromBackupOnly = false
     let ownCorrupt = false
     try {
-      const r = await withTimeout(
-        this.requireFolder(c).then(() => readCaseLogs(c.key)),
-        this.timeoutMs
-      )
+      const r = await this.gate.run(c.locationPath, async () => {
+        await this.requireFolder(c)
+        return readCaseLogs(c.key)
+      })
       files = r.files
       ownCorrupt = r.corrupt.includes(logFileName(this.d.profile))
     } catch (e) {

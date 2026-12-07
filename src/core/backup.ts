@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { CaseRef, Profile } from './types'
 import type { LogRecord } from './changeLog'
 import { readCaseLogs } from './changeLog'
+import { runDirect, type FolderRunner } from './folderGate'
 import { readJson, writeJsonAtomic } from './jsonFile'
 
 interface Item {
@@ -104,7 +105,8 @@ export class LocalBackup {
 export async function findMovedCases(
   backup: LocalBackup,
   scanned: CaseRef[],
-  profile: Profile
+  profile: Profile,
+  run: FolderRunner = runDirect
 ): Promise<{ oldKey: string; to: CaseRef }[]> {
   const scannedKeys = new Set(scanned.map((c) => c.key))
   const missing = backup.caseKeys().filter((k) => !scannedKeys.has(k))
@@ -112,7 +114,7 @@ export async function findMovedCases(
   const ownIdsByCase = new Map<string, Set<string>>()
   for (const c of scanned) {
     try {
-      const { files } = await readCaseLogs(c.key)
+      const { files } = await run(c.locationPath, () => readCaseLogs(c.key))
       const own = files.find((f) => f.installId === profile.installId)
       if (own && own.records.length) ownIdsByCase.set(c.key, new Set(own.records.map((r) => r.entryId)))
     } catch {

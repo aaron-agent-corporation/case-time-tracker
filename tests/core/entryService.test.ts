@@ -287,7 +287,8 @@ describe('a hung case folder never blocks (I5)', () => {
       profile: A, backup, getOffice: () => office, onCaseChanged: onChanged, writeTimeoutMs: 50,
       now: () => new Date(Date.UTC(2026, 11, 6, 15, 0, 0) + tick++ * 1000)
     })
-    const c2: CaseRef = { key: join(dir, 'cases', 'Jones'), name: 'Jones', locationPath: c.locationPath }
+    // On another drive: a hung share holds up every case on that share, but no other location.
+    const c2: CaseRef = { key: join(dir, 'other-drive', 'Jones'), name: 'Jones', locationPath: join(dir, 'other-drive') }
     await fs.mkdir(c2.key, { recursive: true })
     let release!: () => void
     io.hang = new Promise<void>((r) => (release = r))
@@ -306,8 +307,9 @@ describe('a hung case folder never blocks (I5)', () => {
     // A rescan's flush stops waiting after the timeout and reports the record as still pending.
     expect(await svc.flushPending()).toBe(1)
     release()
+    // The write the service stopped waiting for finishes once the drive answers, and is recorded as saved.
+    await vi.waitFor(() => expect(backup.pending()).toEqual([]))
     await svc.whenIdle()
-    expect(backup.pending()).toEqual([])
     expect((await readLog(A)).map((r) => r.kind)).toEqual(['create'])
     expect(onChanged).toHaveBeenCalledWith(c)
   })

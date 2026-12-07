@@ -13,7 +13,8 @@ import {
 } from '../core/office'
 import { displayNames, scanLocations, type ScanResult } from '../core/discovery'
 import { LocalBackup, findMovedCases } from '../core/backup'
-import { EntryService, EntryNotFoundError, NotAllowedError, ValidationError } from '../core/entryService'
+import { EntryService, EntryNotFoundError, FOLDER_TIMEOUT_MS, NotAllowedError, ValidationError } from '../core/entryService'
+import { FolderGate, FolderNotRespondingError, type FolderRunner } from '../core/folderGate'
 import { logFileName, readCaseLogs, type LogRecord } from '../core/changeLog'
 import { LEDGER_FILE, cleanConflictedCopies, shouldRebuildOnRescan, writeLedger } from '../core/ledger'
 import { TimerStore, idleOutcome, needsLongRunningPrompt, type IdleChoice, type Running, type Span } from '../core/timer'
@@ -32,6 +33,8 @@ export interface ControllerDeps {
   trash(path: string): Promise<void>
   setLoginItem(on: boolean): void
   log?(message: string, err?: unknown): void
+  /** How long to wait for a case location (network share) before treating it as not responding. Default 15 s. */
+  folderTimeoutMs?: number
 }
 
 export const LEDGER_DEBOUNCE_MS = 3_000
@@ -110,6 +113,11 @@ export class AppController implements Api {
   /** When the computer last went to sleep or locked its screen (cleared on wake). */
   private suspendedAt: Date | null = null
   private disposed = false
+  /** Every read and write of a case location goes through this (see FolderGate). */
+  private readonly gate: FolderGate
+  private readonly run: FolderRunner
+  /** Cases whose ledger write the drive didn't answer; rewritten when their location answers again. */
+  private ledgerAfterRecovery = new Map<string, CaseRef>()
 
   private constructor(
     private readonly d: ControllerDeps,
@@ -117,7 +125,24 @@ export class AppController implements Api {
     private readonly backup: LocalBackup,
     private readonly timer: TimerStore,
     private readonly startupWarnings: string[]
-  ) {}
+  ) {
+    this.gate = new FolderGate(d.folderTimeoutMs ?? FOLDER_TIMEOUT_MS, (loc) => {
+      if (!this.disposed) this.track(this.afterRecovery(loc))
+    })
+    this.run = (loc, fn) => this.gate.run(loc, fn)
+  }
+
+  /** A location that stopped answering is back: write what waited for it and refresh. */
+  private async afterRecovery(location: string): Promise<void> {
+    this.emitState()
+    await this.rescan()
+    for (const [key, c] of this.ledgerAfterRecovery) {
+      if (this.gate.isStuck(c.locationPath)) continue
+      this.ledgerAfterRecovery.delete(key)
+      await this.rebuildLedger(c)
+    }
+    this.log(`${location} is responding again`)
+  }
 
   static async create(d: ControllerDeps): Promise<AppController> {
     const dir = d.userDataDir
@@ -280,6 +305,14 @@ export class AppController implements Api {
 
   private warnings(): string[] {
     const out = [...this.startupWarnings]
+    for (const loc of this.settings.locations) {
+      if (this.gate.isStuck(loc.path)) {
+        out.push(
+          `The case folder ${loc.path} is not responding. Your time is saved on this computer and will be written ` +
+            'to the case folders when it answers again.'
+        )
+      }
+    }
     const file = this.settings.officeFilePath
     if (this.settings.profile && !file && this.settings.locations.length > 0) {
       out.push(
@@ -390,7 +423,8 @@ export class AppController implements Api {
           getOffice: () => this.office ?? FALLBACK_OFFICE,
           onCaseChanged: (c) => this.onCaseChanged(c),
           onBackgroundError: (e) => this.log('writing to a case folder failed', e),
-          now: () => this.d.now()
+          now: () => this.d.now(),
+          gate: this.gate
         })
       : null
   }
@@ -447,7 +481,7 @@ export class AppController implements Api {
       return
     }
     try {
-      const { office, stale } = await readOffice(file, this.settings.officeCache)
+      const { office, stale } = await this.gate.run(path.dirname(file), () => readOffice(file, this.settings.officeCache))
       if (!isOfficeShape(office)) throw new Error(`Office settings file is not valid: ${file}`)
       this.office = office
       this.officeStale = stale
@@ -474,14 +508,14 @@ export class AppController implements Api {
     const locs = this.settings.locations.map((l) => l.path)
     if (!p || this.settings.officeFilePath || locs.length === 0) return
     try {
-      const found = await findOfficeFile(locs)
+      const found = await findOfficeFile(locs, this.run)
       if (found) {
-        await this.applyOffice(found, await joinOffice(found, p))
+        await this.applyOffice(found, await this.gate.run(path.dirname(found), () => joinOffice(found, p)))
       } else {
         const where = preferredLocation ?? locs[0]
         let created: Awaited<ReturnType<typeof createOffice>>
         try {
-          created = await createOffice(where, p)
+          created = await this.gate.run(where, () => createOffice(where, p))
         } catch (e) {
           throw new Error(
             `Couldn't create the office settings file (${OFFICE_FILE}) in ${where}: ${(e as Error).message}. ` +
@@ -513,7 +547,7 @@ export class AppController implements Api {
       const next: Profile = { ...newProfile(n, i), ...(prev ? { installId: prev.installId } : {}) }
       const file = this.settings.officeFilePath
       // Already in an office: update it first, so taken initials are refused before anything changes here.
-      if (prev && file) await this.applyOffice(file, await changeTimekeeper(file, prev, next))
+      if (prev && file) await this.applyOffice(file, await this.gate.run(path.dirname(file), () => changeTimekeeper(file, prev, next)))
       this.settings.profile = next
       await this.saveSettings()
       this.makeEntryService()
@@ -584,10 +618,21 @@ export class AppController implements Api {
     if (this.disposed) return
     await this.ensureOffice().catch((e) => this.log('joining the office failed', e))
     await this.loadOffice()
-    this.scan = await scanLocations(this.settings.locations)
+    const prev = this.scan
+    const next = await scanLocations(this.settings.locations, this.run)
+    // A location that isn't answering (as opposed to disconnected or gone) keeps its last known cases, so
+    // timers can still be started and stopped on them; their time waits in the local backup.
+    for (const loc of next.unavailableLocations) {
+      if (!this.gate.isStuck(loc)) continue
+      const here = (p: string) => samePathKey(p) === samePathKey(loc)
+      next.cases.push(...prev.cases.filter((c) => here(c.locationPath)))
+      next.folders.push(...prev.folders.filter((f) => here(f.locationPath)))
+    }
+    next.cases.sort((a, b) => compareNames(a.name, b.name))
+    this.scan = next
     const profile = this.settings.profile
     if (profile) {
-      for (const m of await findMovedCases(this.backup, this.scan.cases, profile)) {
+      for (const m of await findMovedCases(this.backup, this.scan.cases, profile, this.run)) {
         await this.backup.relink(m.oldKey, m.to.key, m.to.name)
         await this.serial(() => this.timer.relink(m.oldKey, m.to))
         this.ledgerWaiting.delete(m.oldKey)
@@ -618,26 +663,31 @@ export class AppController implements Api {
 
   /** Returns false when the case has no .timeledger folder (no time recorded yet). */
   private async rescanCase(c: CaseRef, corrupt: Map<string, { name: string; files: string[] }>): Promise<boolean> {
-    const dir = path.join(c.key, '.timeledger')
-    let names: string[]
-    try {
-      names = await fs.readdir(dir)
-    } catch {
-      return false
-    }
+    const seen = await this.gate.run(c.locationPath, async () => {
+      const dir = path.join(c.key, '.timeledger')
+      let names: string[]
+      try {
+        names = await fs.readdir(dir)
+      } catch {
+        return null
+      }
+      const unreadable = (await readCaseLogs(c.key)).corrupt
+      let newestLog: number | null = null
+      for (const n of names.filter((x) => /^log-.+\.json$/.test(x) && !x.includes('.corrupt-'))) {
+        const st = await fs.stat(path.join(dir, n)).catch(() => null)
+        if (st) newestLog = Math.max(newestLog ?? 0, st.mtimeMs)
+      }
+      const ledger = await fs.stat(path.join(c.key, LEDGER_FILE)).catch(() => null)
+      return { unreadable, newestLog, ledgerMtime: ledger ? ledger.mtimeMs : null }
+    })
+    if (!seen) return false // no .timeledger folder: no time recorded yet
+    const { unreadable, newestLog, ledgerMtime } = seen
     const own = this.settings.profile ? logFileName(this.settings.profile) : null
-    const unreadable = (await readCaseLogs(c.key)).corrupt
     const bad = unreadable.filter((n) => n !== own)
     if (bad.length) corrupt.set(c.key, { name: c.name, files: bad })
 
-    let newestLog: number | null = null
-    for (const n of names.filter((x) => /^log-.+\.json$/.test(x) && !x.includes('.corrupt-'))) {
-      const st = await fs.stat(path.join(dir, n)).catch(() => null)
-      if (st) newestLog = Math.max(newestLog ?? 0, st.mtimeMs)
-    }
-    const ledger = await fs.stat(path.join(c.key, LEDGER_FILE)).catch(() => null)
     let rebuilt = false
-    if (shouldRebuildOnRescan(ledger ? ledger.mtimeMs : null, newestLog, this.d.now().getTime())) {
+    if (shouldRebuildOnRescan(ledgerMtime, newestLog, this.d.now().getTime())) {
       await this.rebuildLedger(c)
       rebuilt = true
     }
@@ -645,7 +695,7 @@ export class AppController implements Api {
       await this.rebuildLedger(c) // every log reads cleanly again: repair the ledger left out of date
       rebuilt = true
     }
-    const removed = await cleanConflictedCopies(c.key, this.d.trash)
+    const removed = await this.gate.run(c.locationPath, () => cleanConflictedCopies(c.key, this.d.trash))
     if (removed.length > 0 && !rebuilt) await this.rebuildLedger(c)
     return true
   }
@@ -679,11 +729,13 @@ export class AppController implements Api {
   private async writeLedgerNow(c: CaseRef): Promise<void> {
     let result: Awaited<ReturnType<typeof writeLedger>>
     try {
-      result = await writeLedger(c.key, c.name, this.billing(), this.d.now())
+      result = await this.gate.run(c.locationPath, () => writeLedger(c.key, c.name, this.billing(), this.d.now()))
     } catch (e) {
+      if (e instanceof FolderNotRespondingError) this.ledgerAfterRecovery.set(c.key, c)
       this.log(`ledger for ${c.name} could not be written`, e)
       return
     }
+    this.ledgerAfterRecovery.delete(c.key)
     if (result === 'incomplete') this.ledgerIncomplete.set(c.key, c)
     else this.ledgerIncomplete.delete(c.key)
     if (result === 'unwritable') this.ledgerUnwritable.set(c.key, c)
@@ -1069,7 +1121,7 @@ export class AppController implements Api {
     if (!picked) return
     const file = path.resolve(picked)
     if (path.basename(file) !== OFFICE_FILE) throw new ValidationError(`Please choose a file named ${OFFICE_FILE}.`)
-    await this.applyOffice(file, await joinOffice(file, p))
+    await this.applyOffice(file, await this.gate.run(path.dirname(file), () => joinOffice(file, p)))
     this.emitState()
   }
 
@@ -1080,7 +1132,7 @@ export class AppController implements Api {
       rounding: b?.rounding === 'up' || b?.rounding === 'nearest' ? b.rounding : invalid('Rounding must be up or nearest.'),
       minimumMinutes: b?.minimumMinutes === null ? null : positiveInt(b?.minimumMinutes, 600, 'Minimum')
     }
-    await this.applyOffice(file, await updateOffice(file, this.actor, (o) => ({ ...o, billing })))
+    await this.applyOffice(file, await this.gate.run(path.dirname(file), () => updateOffice(file, this.actor, (o) => ({ ...o, billing }))))
     this.emitState()
   }
 
@@ -1088,12 +1140,14 @@ export class AppController implements Api {
     const file = this.requireReviewer()
     const who = upper(initials)
     if (!INITIALS_RE.test(who)) throw new ValidationError('Initials must be 1 to 5 letters or digits.')
-    const next = await updateOffice(file, this.actor, (o) => {
-      const rest = o.reviewers.filter((r) => upper(r) !== who)
-      if (on) return rest.length === o.reviewers.length ? { ...o, reviewers: [...o.reviewers, who] } : o
-      if (rest.length === 0) throw new Error("Can't remove the last reviewer. Add another reviewer first.")
-      return { ...o, reviewers: rest }
-    })
+    const next = await this.gate.run(path.dirname(file), () =>
+      updateOffice(file, this.actor, (o) => {
+        const rest = o.reviewers.filter((r) => upper(r) !== who)
+        if (on) return rest.length === o.reviewers.length ? { ...o, reviewers: [...o.reviewers, who] } : o
+        if (rest.length === 0) throw new Error("Can't remove the last reviewer. Add another reviewer first.")
+        return { ...o, reviewers: rest }
+      })
+    )
     await this.applyOffice(file, next)
     this.emitState()
   }

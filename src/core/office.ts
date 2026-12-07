@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './jsonFile'
 import type { Actor, BillingRule, OfficeSettings } from './types'
+import { runDirect, type FolderRunner } from './folderGate'
 
 export const OFFICE_FILE = '.timeledger-office.json'
 export const DEFAULT_BILLING: BillingRule = { incrementMinutes: 6, rounding: 'up', minimumMinutes: null }
@@ -24,11 +25,11 @@ const upper = (s: string) => s.trim().toUpperCase()
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 const normActor = (a: Actor): Actor => ({ name: a.name.trim(), initials: upper(a.initials) })
 
-export async function findOfficeFile(locationPaths: string[]): Promise<string | null> {
+export async function findOfficeFile(locationPaths: string[], run: FolderRunner = runDirect): Promise<string | null> {
   for (const loc of locationPaths) {
     const file = path.join(loc, OFFICE_FILE)
     try {
-      await fs.access(file)
+      await run(loc, () => fs.access(file))
       return file
     } catch {
       // unreachable or no office file here; try the next location
