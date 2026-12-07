@@ -723,8 +723,10 @@ describe('ledger rebuild', () => {
     await setupReviewer()
     vi.mocked(writeLedger).mockClear()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle() // the case-folder write (and its change notice) runs in the background
     vi.advanceTimersByTime(2000)
     await ctl.addManual(S, span(T0 - 30 * MIN, 10))
+    await ctl.settle()
     vi.advanceTimersByTime(2999)
     await ctl.settle()
     expect(writeLedger).not.toHaveBeenCalled()
@@ -740,6 +742,7 @@ describe('ledger rebuild', () => {
     vi.mocked(writeLedger).mockClear()
     vi.mocked(writeLedger).mockResolvedValueOnce('locked').mockResolvedValueOnce('locked')
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     vi.advanceTimersByTime(3000)
     await ctl.settle()
     expect((await ctl.getState()).ledgerWaiting).toEqual(['Smith'])
@@ -833,6 +836,7 @@ describe('rescan every 5 minutes', () => {
   it('relinks a renamed case folder found by findMovedCases', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     const renamed = join(loc, 'Smith v. Jones')
     await fs.rename(S, renamed)
     vi.advanceTimersByTime(5 * 60_000)
@@ -848,12 +852,14 @@ describe('rescan every 5 minutes', () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
     await ctl.startTimer(S)
+    await ctl.settle()
     const renamed = join(loc, 'Smith v. Jones')
     await fs.rename(S, renamed)
     await ctl.refresh()
     expect((await ctl.getState()).running?.caseRef.key).toBe(renamed)
     clock += 10 * MIN
     await ctl.stopTimer()
+    await ctl.settle()
     expect((await ctl.listEntries(renamed)).entries).toHaveLength(2)
     expect((await ctl.getState()).pendingCount).toBe(0)
   })
@@ -861,6 +867,7 @@ describe('rescan every 5 minutes', () => {
   it('rebuilds a ledger that is more than 10 minutes behind its logs', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     vi.advanceTimersByTime(3000)
     await ctl.settle()
     const ledgerTime = new Date(clock - 30 * MIN)
@@ -878,6 +885,7 @@ describe('rescan every 5 minutes', () => {
   it('removes conflicted copies of the ledger with the injected trash', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     vi.advanceTimersByTime(3000)
     await ctl.settle()
     const copy = join(S, "Time Ledger (Bob's conflicted copy).xlsx")
@@ -910,6 +918,7 @@ describe('rescan every 5 minutes', () => {
   it('a case with backup entries whose folder is gone stays listed as unavailable', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     await fs.rm(S, { recursive: true })
     await ctl.refresh()
     expect(await caseRow(ctl, S)).toMatchObject({ name: 'Smith', display: 'Smith', available: false, todayMinutes: 30 })
@@ -955,6 +964,7 @@ describe('warnings', () => {
   it('warns about other people\'s corrupt log files in a case', async () => {
     await setupReviewer()
     await ctl.addManual(S, span(T0 - 60 * MIN, 30))
+    await ctl.settle()
     await fs.writeFile(join(S, '.timeledger', 'log-BB-x.json'), '{oops')
     await ctl.refresh()
     const w = (await ctl.getState()).warnings

@@ -39,8 +39,9 @@ async function boot(userData: string, prompts: Prompt[]): Promise<AppController>
   return c
 }
 
-/** Let the 3 s ledger debounce fire, then wait for the write to finish. */
+/** Wait for background case-folder writes, let the 3 s ledger debounce fire, then wait for the write to finish. */
 async function flushLedger(c: AppController): Promise<void> {
+  await c.settle()
   vi.advanceTimersByTime(3_000)
   await c.settle()
 }

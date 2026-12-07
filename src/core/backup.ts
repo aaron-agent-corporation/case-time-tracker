@@ -51,6 +51,11 @@ export class LocalBackup {
     return run
   }
 
+  /** Resolves once every save started so far has finished (successfully or not). */
+  settled(): Promise<void> {
+    return this.queue
+  }
+
   add(c: CaseRef, rec: LogRecord): Promise<void> {
     return this.change((items) =>
       items.some((i) => i.caseKey === c.key && sameRecord(i.record, rec))

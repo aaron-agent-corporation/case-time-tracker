@@ -165,14 +165,18 @@ export class AppController implements Api {
     this.promptListeners.clear()
   }
 
-  /** Resolves when all background work (ledger writes, rescans, timer ops) has finished. */
+  /** Resolves when all background work (case-folder writes, ledger writes, rescans, timer ops) has finished. */
   async settle(): Promise<void> {
     for (;;) {
       const rc = this.rescanChain
       const tc = this.timerChain
-      await Promise.allSettled([...this.bg, rc, tc])
+      const writes = this.entries?.whenIdle().catch(() => undefined) // errors are already logged
+      await Promise.allSettled([...this.bg, rc, tc, writes])
       await new Promise<void>((r) => setImmediate(r))
-      if (this.bg.size === 0 && rc === this.rescanChain && tc === this.timerChain) return
+      if (this.bg.size === 0 && rc === this.rescanChain && tc === this.timerChain) {
+        await this.entries?.whenIdle().catch(() => undefined)
+        if (this.bg.size === 0 && rc === this.rescanChain && tc === this.timerChain) return
+      }
     }
   }
 
@@ -343,6 +347,7 @@ export class AppController implements Api {
           backup: this.backup,
           getOffice: () => this.office ?? FALLBACK_OFFICE,
           onCaseChanged: (c) => this.onCaseChanged(c),
+          onBackgroundError: (e) => this.log('writing to a case folder failed', e),
           now: () => this.d.now()
         })
       : null
@@ -702,7 +707,8 @@ export class AppController implements Api {
       failure = new Error(`Your time was saved, but the timer could not be updated on this computer: ${(e as Error).message}`)
     }
     if (span && saved) {
-      await this.afterEntryChange(span.caseRef)
+      // Reading the case folder for today's total runs in the background: a slow drive never holds up the timer.
+      this.track(this.afterEntryChange(span.caseRef))
       this.prompt({
         type: 'describe',
         caseKey: span.caseRef.key,

@@ -6,14 +6,16 @@ import { tmpdir } from 'node:os'
 import { AppController } from '../../src/main/controller'
 import { toLocalIso } from '../../src/core/time'
 import type { Prompt } from '../../src/shared/api'
+import { setTimeout as sleep } from 'node:timers/promises'
 
-const io = vi.hoisted(() => ({ failBackup: false }))
+const io = vi.hoisted(() => ({ failBackup: false, hang: null as Promise<void> | null }))
 vi.mock('../../src/core/jsonFile', async (orig) => {
   const m = await orig<typeof import('../../src/core/jsonFile')>()
   return {
     ...m,
     writeJsonAtomic: async (path: string, data: unknown) => {
       if (io.failBackup && /backup\.json$/.test(path)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      if (io.hang && /Smith[\\/]\.timeledger[\\/]log-/.test(path)) await io.hang // a hung network drive
       return m.writeJsonAtomic(path, data)
     }
   }
@@ -62,6 +64,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   io.failBackup = false
+  io.hang = null
   await ctl.settle()
   ctl.dispose()
   vi.useRealTimers()
@@ -105,3 +108,27 @@ describe('a finished span is never lost when saving it fails (I1)', () => {
     expect((await ctl.getState()).running).toMatchObject({ caseRef: { key: S }, start: iso(T0) })
   })
 })
+
+describe('a hung network drive never freezes the timer (I5)', () => {
+  const within = <T,>(p: Promise<T>) => Promise.race([p.then(() => 'done'), sleep(1000).then(() => 'blocked')])
+
+  it('stop, start and switch resolve while the case folder write hangs; the entry is written once the drive is back', async () => {
+    let release!: () => void
+    io.hang = new Promise<void>((r) => (release = r))
+    await ctl.startTimer(S)
+    clock += 10 * MIN
+    expect(await within(ctl.stopTimer())).toBe('done')
+    expect(prompts.filter((p) => p.type === 'describe')).toHaveLength(1)
+    await ctl.startTimer(S)
+    clock += 5 * MIN
+    expect(await within(ctl.startTimer(A))).toBe('done') // switching saves the Smith span, still hung
+    expect((await ctl.getState()).running?.caseRef.key).toBe(A)
+    expect((await ctl.getState()).pendingCount).toBe(2)
+    release()
+    await ctl.settle()
+    expect((await ctl.getState()).pendingCount).toBe(0)
+    const log = (await fs.readdir(join(S, '.timeledger'))).find((n) => n.startsWith('log-AA-'))!
+    expect(JSON.parse(await fs.readFile(join(S, '.timeledger', log), 'utf8')).records).toHaveLength(2)
+  })
+})
+

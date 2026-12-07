@@ -38,9 +38,24 @@ export interface EntryServiceDeps {
   getOffice(): OfficeSettings
   onCaseChanged(c: CaseRef): void
   now(): Date
+  /** How long a rescan's flush, or a read of a case folder, waits for a slow drive. Default 15 s. */
+  writeTimeoutMs?: number
+  /** A background folder write failed with an unexpected (non-filesystem) error. */
+  onBackgroundError?(err: unknown): void
 }
 
+export const FOLDER_TIMEOUT_MS = 15_000
+
 const isFsError = (e: unknown) => typeof (e as { code?: unknown })?.code === 'string'
+
+/** Resolves with `p`, or rejects with an ETIMEDOUT filesystem-style error after `ms` (the work itself goes on). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('The case folder did not respond in time.'), { code: 'ETIMEDOUT' })), ms)
+  })
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+}
 
 /** `base` plus every record of `extra` not already in it (deep equality), keeping order. */
 function union(base: LogRecord[], extra: LogRecord[]): LogRecord[] {
@@ -48,16 +63,47 @@ function union(base: LogRecord[], extra: LogRecord[]): LogRecord[] {
   return [...base, ...extra.filter((r) => !have.has(recordKey(r)))]
 }
 
+/**
+ * Entries for one install. Every change is saved to the local backup first and the call resolves as soon as
+ * that save succeeds (time is never lost, and a slow or offline network drive never blocks the caller). The
+ * case-folder write then runs in the background, one at a time per case, so a hung drive holds up only its
+ * own cases. Records stay pending in the backup until their write succeeds.
+ */
 export class EntryService {
-  private chain: Promise<void> = Promise.resolve()
+  /** Per-case queue of background folder writes: writes for one case never overlap. */
+  private readonly caseQueues = new Map<string, Promise<void>>()
+  private backgroundErrors: unknown[] = []
 
   constructor(private readonly d: EntryServiceDeps) {}
 
-  /** Service-wide queue: case-log writes and recovery never overlap. */
-  private locked<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.chain.then(fn)
-    this.chain = run.then(() => undefined, () => undefined)
-    return run
+  private get timeoutMs(): number {
+    return this.d.writeTimeoutMs ?? FOLDER_TIMEOUT_MS
+  }
+
+  /** Queues a background write of the case's records; the returned promise never rejects. */
+  private schedule(c: CaseRef): Promise<void> {
+    const prev = this.caseQueues.get(c.key) ?? Promise.resolve()
+    const tail = prev
+      .then(() => this.writeCase(c))
+      .catch((e) => {
+        this.backgroundErrors.push(e)
+        this.d.onBackgroundError?.(e)
+      })
+    this.caseQueues.set(c.key, tail)
+    void tail.then(() => {
+      if (this.caseQueues.get(c.key) === tail) this.caseQueues.delete(c.key)
+    })
+    return tail
+  }
+
+  /**
+   * Resolves when every background folder write has finished (for tests and shutdown). Rejects with the
+   * first unexpected background error since the last call.
+   */
+  async whenIdle(): Promise<void> {
+    while (this.caseQueues.size > 0) await Promise.all([...this.caseQueues.values()])
+    const [first] = this.backgroundErrors.splice(0)
+    if (first !== undefined) throw first
   }
 
   private get actor() {
@@ -94,16 +140,17 @@ export class EntryService {
 
   /**
    * Writes every pending record to its case folder, and restores this install's log in any reachable case
-   * where it went missing or is short. Returns how many records remain pending.
+   * where it went missing or is short. Waits at most the folder timeout (a hung drive's writes carry on in
+   * the background, its records still pending). Returns how many records remain pending.
    */
   async flushPending(): Promise<number> {
-    return this.locked(async () => {
-      const cases = new Map<string, string>()
-      for (const p of this.d.backup.pending()) cases.set(p.caseKey, p.caseName)
-      for (const key of this.d.backup.caseKeys()) if (!cases.has(key)) cases.set(key, basename(key))
-      for (const [key, name] of cases) await this.writeCase({ key, name, locationPath: dirname(key) })
-      return this.d.backup.pending().length
-    })
+    await this.d.backup.settled() // include changes whose backup save is still in flight
+    const cases = new Map<string, string>()
+    for (const p of this.d.backup.pending()) cases.set(p.caseKey, p.caseName)
+    for (const key of this.d.backup.caseKeys()) if (!cases.has(key)) cases.set(key, basename(key))
+    const writes = [...cases].map(([key, name]) => this.schedule({ key, name, locationPath: dirname(key) }))
+    await withTimeout(Promise.all(writes), this.timeoutMs).catch(() => undefined)
+    return this.d.backup.pending().length
   }
 
   private check(v: EntryValues): EntryValues {
@@ -119,10 +166,10 @@ export class EntryService {
     if (!canEdit(this.actor, entry, this.d.getOffice())) throw new NotAllowedError()
   }
 
-  /** Backup first (time is never lost), then try the case folder. */
+  /** Backup first (time is never lost); the case folder is written in the background. */
   private async commit(c: CaseRef, rec: LogRecord): Promise<void> {
     await this.d.backup.add(c, rec)
-    await this.locked(() => this.writeCase(c))
+    void this.schedule(c)
   }
 
   /** Folder must exist; a missing/moved case folder is never recreated. */
@@ -136,7 +183,7 @@ export class EntryService {
    * restores any synced record the log lacks (the log or `.timeledger/` was deleted, or a sync tool rolled the
    * file back). A corrupt log is first copied aside, then rebuilt from the backup. Records already in the log
    * are kept even if the backup lacks them. The write is atomic, so a failure leaves the old file in place.
-   * Must run inside `locked`. Filesystem errors leave records pending; other errors propagate.
+   * Runs on the case's queue only. Filesystem errors leave records pending; other errors propagate.
    */
   private async writeCase(c: CaseRef): Promise<void> {
     const all = this.d.backup.recordsFor(c.key)
@@ -176,8 +223,10 @@ export class EntryService {
     let fromBackupOnly = false
     let ownCorrupt = false
     try {
-      await this.requireFolder(c)
-      const r = await readCaseLogs(c.key)
+      const r = await withTimeout(
+        this.requireFolder(c).then(() => readCaseLogs(c.key)),
+        this.timeoutMs
+      )
       files = r.files
       ownCorrupt = r.corrupt.includes(logFileName(this.d.profile))
     } catch (e) {
